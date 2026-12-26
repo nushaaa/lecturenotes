@@ -4,5 +4,5 @@ target/
 # Local audio recordings created by gpui-record-app
 recordings/
 
-# fbanks matrix for ORT transcription
-fbanks_nemo80.bin
+# Downloaded ASR models (large) - see README.md
+models/

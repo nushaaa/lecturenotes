@@ -48,6 +48,36 @@ Settings will offer three modes:
 Reason: Whisper small did well on English, while IndicConformer handles Malayalam and mixed speech
 accurately but writes English words in Malayalam script.
 
+## Model setup (IndicConformer, for transcription)
+
+The Record app transcribes locally using the **AI4Bharat IndicConformer (Malayalam) ONNX** model (MIT-licensed export by OpenVoiceOS). Model files are large and are **not committed** to git.
+
+1. Create the model folder (git-ignored):
+   - models/indicconformer-ml-onnx/ (next to where you run the app / the repo root)
+
+2. Download these files from the Hugging Face repo [OpenVoiceOS/ai4bharat-indicconformer-ml-onnx](https://huggingface.co/OpenVoiceOS/ai4bharat-indicconformer-ml-onnx) into that folder:
+   - model.onnx
+   - model.onnx_data (external weights, required for fp32)
+   - ocab.txt
+   - config.json (optional, for reference)
+
+   Example (PowerShell, from the repo root):
+   `powershell
+   mkdir models\indicconformer-ml-onnx -Force
+    = "https://huggingface.co/OpenVoiceOS/ai4bharat-indicconformer-ml-onnx/resolve/main"
+   Invoke-WebRequest "/model.onnx" -OutFile models\indicconformer-ml-onnx\model.onnx
+   Invoke-WebRequest "/model.onnx_data" -OutFile models\indicconformer-ml-onnx\model.onnx_data
+   Invoke-WebRequest "/vocab.txt" -OutFile models\indicconformer-ml-onnx\vocab.txt
+   `
+
+3. banks_nemo80.bin is the 80-bin mel filterbank matrix used by the feature extractor (small, committed in gpui-record-app/). It must match the NeMo/IndicConformer frontend; the app loads it from the working directory / app folder.
+
+Notes:
+- The app converts recordings to **16 kHz mono** before transcription.
+- Transcription runs in a background thread (the window stays responsive) and the transcript is saved next to the WAV as a .txt file.
+- Keep models/ and 
+ecordings/ out of git (already in .gitignore).
+
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT - see [LICENSE](LICENSE).
