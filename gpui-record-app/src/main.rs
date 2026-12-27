@@ -1,4 +1,4 @@
-﻿use std::fs::{self, File};
+use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{
@@ -40,6 +40,8 @@ struct RecordScreen {
     transcribing: bool,
     progress: Arc<Mutex<(usize, usize)>>,
     pending_transcript: Arc<Mutex<Option<Result<(String, PathBuf), String>>>>,
+    language: transcribe::LanguageMode,
+    lang_open: bool,
 }
 
 impl RecordScreen {
@@ -50,6 +52,7 @@ impl RecordScreen {
         } else {
             "Ready to record.".to_string()
         };
+        let language = transcribe::load_language();
         let screen = Self {
             devices,
             selected: 0,
@@ -62,6 +65,8 @@ impl RecordScreen {
             transcribing: false,
             progress: Arc::new(Mutex::new((0, 0))),
             pending_transcript: Arc::new(Mutex::new(None)),
+            language,
+            lang_open: false,
         };
 
         // Poll the level and timer ~20 times a second, independent of the audio callback.
@@ -294,10 +299,10 @@ impl RecordScreen {
         }
         let pending = self.pending_transcript.clone();
         let progress = self.progress.clone();
+        let mode = self.language;
         let txt_path = wav_path.with_extension("txt");
         std::thread::spawn(move || {
-            // transcribe_wav reads the WAV, converts to 16 kHz mono, splits at pauses, and transcribes.
-            let result = transcribe::transcribe_wav_with_progress(&wav_path, &|done, total| {
+            let result = transcribe::transcribe_wav_with_progress(&wav_path, mode, &|done, total| {
                 if let Ok(mut p) = progress.lock() {
                     *p = (done, total);
                 }
@@ -391,6 +396,63 @@ impl Render for RecordScreen {
                     .text_2xl()
                     .font_weight(gpui::FontWeight::BOLD)
                     .child("Record"),
+            )
+            // Class language dropdown.
+            .child(
+                div()
+                    .w(px(480.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(div().text_sm().text_color(rgb(0x9399b2)).child("Class language"))
+                    .child(
+                        div()
+                            .id("lang-dropdown")
+                            .px(px(12.))
+                            .py(px(8.))
+                            .rounded(px(8.))
+                            .bg(rgb(0x1e1e2e))
+                            .border_1()
+                            .border_color(rgb(0x45475a))
+                            .on_click(cx.listener(|view, _, _, cx| {
+                                if view.capture.is_none() && !view.transcribing {
+                                    view.lang_open = !view.lang_open;
+                                    cx.notify();
+                                }
+                            }))
+                            .child(format!("{}  v", self.language.label())),
+                    )
+                    .when(self.lang_open, |this| {
+                        this.child(
+                            div().flex().flex_col().gap(px(4.)).children(
+                                transcribe::LanguageMode::ALL.iter().copied().map(|mode| {
+                                    let active = mode == self.language;
+                                    div()
+                                        .id(match mode {
+                                            transcribe::LanguageMode::Malayalam => "lang-ml",
+                                            transcribe::LanguageMode::MalayalamEnglish => "lang-mlen",
+                                            transcribe::LanguageMode::English => "lang-en",
+                                        })
+                                        .px(px(12.))
+                                        .py(px(8.))
+                                        .rounded(px(8.))
+                                        .bg(if active { rgb(0x313244) } else { rgb(0x1e1e2e) })
+                                        .border_1()
+                                        .border_color(if active { rgb(0x89b4fa) } else { rgb(0x45475a) })
+                                        .text_color(if active { rgb(0xcdd6f4) } else { rgb(0x9399b2) })
+                                        .on_click(cx.listener(move |view, _, _, cx| {
+                                            if view.capture.is_none() && !view.transcribing {
+                                                view.language = mode;
+                                                view.lang_open = false;
+                                                transcribe::save_language(mode);
+                                                cx.notify();
+                                            }
+                                        }))
+                                        .child(mode.label())
+                                }),
+                            ),
+                        )
+                    }),
             )
             .child(
                 div()
@@ -507,6 +569,7 @@ impl Render for RecordScreen {
                     .w(px(480.))
                     .text_sm()
                     .text_color(rgb(0xbac2de))
+                    .child(format!("Language: {}", self.language.label()))
                     .child(format!("Mic: {selected_name}"))
                     .child(div().child(self.status.clone())),
             )
@@ -562,3 +625,5 @@ fn main() {
             .detach_and_log_err(cx);
         });
 }
+
+

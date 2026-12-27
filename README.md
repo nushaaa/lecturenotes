@@ -37,9 +37,9 @@ are Apache-2.0 but gated on Hugging Face, so they could not be downloaded withou
 The early cut-off of the Malayalam Whisper fine-tunes comes from the whisper.cpp GGML decoding path:
 the same `shisheer` weights in Hugging Face transformers decode the whole clip without an early EOS.
 
-### Planned Settings
+### Class language (Record screen)
 
-Settings will offer three modes:
+The Record screen has a **Class language** dropdown with three modes (remembered after restart in `recordings/settings.txt`):
 
 - **Malayalam** — AI4Bharat IndicConformer (fp32 ONNX via `ort`)
 - **Malayalam + English** — AI4Bharat IndicConformer (fp32 ONNX via `ort`)
@@ -48,35 +48,64 @@ Settings will offer three modes:
 Reason: Whisper small did well on English, while IndicConformer handles Malayalam and mixed speech
 accurately but writes English words in Malayalam script.
 
-## Model setup (IndicConformer, for transcription)
+## Model setup
 
-The Record app transcribes locally using the **AI4Bharat IndicConformer (Malayalam) ONNX** model (MIT-licensed export by OpenVoiceOS). Model files are large and are **not committed** to git.
+Model files are large and are **not committed** to git. Keep `models/` and `recordings/` out of git (already in `.gitignore`).
+
+### IndicConformer (Malayalam / Malayalam + English)
+
+The Record app uses the **AI4Bharat IndicConformer (Malayalam) ONNX** model (MIT-licensed export by OpenVoiceOS) for the **Malayalam** and **Malayalam + English** modes.
 
 1. Create the model folder (git-ignored):
-   - models/indicconformer-ml-onnx/ (next to where you run the app / the repo root)
+   - `models/indicconformer-ml-onnx/` (next to where you run the app / the repo root)
 
-2. Download these files from the Hugging Face repo [OpenVoiceOS/ai4bharat-indicconformer-ml-onnx](https://huggingface.co/OpenVoiceOS/ai4bharat-indicconformer-ml-onnx) into that folder:
-   - model.onnx
-   - model.onnx_data (external weights, required for fp32)
-   - ocab.txt
-   - config.json (optional, for reference)
+2. Download these files from the Hugging Face repo [`OpenVoiceOS/ai4bharat-indicconformer-ml-onnx`](https://huggingface.co/OpenVoiceOS/ai4bharat-indicconformer-ml-onnx) into that folder:
+   - `model.onnx`
+   - `model.onnx_data` (external weights, required for fp32)
+   - `vocab.txt`
+   - `config.json` (optional, for reference)
 
    Example (PowerShell, from the repo root):
-   `powershell
+   ```powershell
    mkdir models\indicconformer-ml-onnx -Force
-    = "https://huggingface.co/OpenVoiceOS/ai4bharat-indicconformer-ml-onnx/resolve/main"
-   Invoke-WebRequest "/model.onnx" -OutFile models\indicconformer-ml-onnx\model.onnx
-   Invoke-WebRequest "/model.onnx_data" -OutFile models\indicconformer-ml-onnx\model.onnx_data
-   Invoke-WebRequest "/vocab.txt" -OutFile models\indicconformer-ml-onnx\vocab.txt
-   `
+   $base = "https://huggingface.co/OpenVoiceOS/ai4bharat-indicconformer-ml-onnx/resolve/main"
+   Invoke-WebRequest "$base/model.onnx" -OutFile models\indicconformer-ml-onnx\model.onnx
+   Invoke-WebRequest "$base/model.onnx_data" -OutFile models\indicconformer-ml-onnx\model.onnx_data
+   Invoke-WebRequest "$base/vocab.txt" -OutFile models\indicconformer-ml-onnx\vocab.txt
+   ```
 
-3. banks_nemo80.bin is the 80-bin mel filterbank matrix used by the feature extractor (small, committed in gpui-record-app/). It must match the NeMo/IndicConformer frontend; the app loads it from the working directory / app folder.
+3. `fbanks_nemo80.bin` is the 80-bin mel filterbank matrix used by the feature extractor (small, committed in `gpui-record-app/`). It must match the NeMo/IndicConformer frontend; the app loads it from the working directory / app folder.
+
+### Whisper small (English)
+
+The **English** mode uses **Whisper small** via `whisper-rs` (whisper.cpp), offline, with language forced to `en`.
+
+1. Create the model folder (git-ignored):
+   - `models/whisper/`
+
+2. Download the GGML Whisper small English model (`ggml-small.en.bin`) into that folder. Official source (whisper.cpp / ggerganov):
+   - https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.en.bin
+
+   Example (PowerShell, from the repo root):
+   ```powershell
+   mkdir models\whisper -Force
+   Invoke-WebRequest "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.en.bin" -OutFile models\whisper\ggml-small.en.bin
+   ```
+
+   (You can also place `ggml-small.bin` in the same folder; the app will use it if `ggml-small.en.bin` is not present.)
+
+3. Build prerequisites for `whisper-rs` (whisper.cpp): CMake and `libclang` (LLVM) are required by `bindgen`.
+   On Windows, install Visual Studio C++ Build Tools and LLVM (`winget install LLVM.LLVM`). If `libclang.dll`
+   is not found automatically, set `LIBCLANG_PATH` to the folder containing it, for example:
+   ```powershell
+   $env:LIBCLANG_PATH = "C:\Program Files\LLVM\bin"
+   cargo build
+   ```
 
 Notes:
 - The app converts recordings to **16 kHz mono** before transcription.
-- Transcription runs in a background thread (the window stays responsive) and the transcript is saved next to the WAV as a .txt file.
-- Keep models/ and 
-ecordings/ out of git (already in .gitignore).
+- Transcription runs in a background thread (the window stays responsive) and the transcript is saved next to the WAV as a `.txt` file.
+- The selected class language is remembered in `recordings/settings.txt` (local, git-ignored).
 
 ## License
 

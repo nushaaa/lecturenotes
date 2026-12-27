@@ -13,6 +13,86 @@ const LOG_GUARD: f32 = 1.0 / 16_777_216.0; // 2^-24
 const BLANK: usize = 256;
 const TARGET_SR: u32 = 16_000;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LanguageMode {
+    Malayalam,
+    MalayalamEnglish,
+    English,
+}
+
+impl LanguageMode {
+    pub const ALL: [LanguageMode; 3] = [
+        LanguageMode::Malayalam,
+        LanguageMode::MalayalamEnglish,
+        LanguageMode::English,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            LanguageMode::Malayalam => "Malayalam",
+            LanguageMode::MalayalamEnglish => "Malayalam + English",
+            LanguageMode::English => "English",
+        }
+    }
+
+    pub fn from_setting(value: &str) -> Self {
+        match value.trim() {
+            "Malayalam" => LanguageMode::Malayalam,
+            "Malayalam + English" | "MalayalamEnglish" => LanguageMode::MalayalamEnglish,
+            "English" => LanguageMode::English,
+            _ => LanguageMode::Malayalam,
+        }
+    }
+
+    pub fn as_setting(self) -> &'static str {
+        self.label()
+    }
+}
+
+const SETTINGS_FILE: &str = "recordings/settings.txt";
+
+/// Load the remembered class language choice (defaults to Malayalam).
+pub fn load_language() -> LanguageMode {
+    std::fs::read_to_string(SETTINGS_FILE)
+        .ok()
+        .and_then(|content| {
+            content
+                .lines()
+                .find_map(|line| line.strip_prefix("language=").map(|v| v.trim().to_string()))
+        })
+        .map(|v| LanguageMode::from_setting(&v))
+        .unwrap_or(LanguageMode::Malayalam)
+}
+
+/// Persist the class language choice locally (git-ignored recordings folder).
+pub fn save_language(mode: LanguageMode) {
+    let _ = std::fs::create_dir_all("recordings");
+    let _ = std::fs::write(SETTINGS_FILE, format!("language={}\n", mode.as_setting()));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn language_choice_roundtrips() {
+        let original = std::fs::read_to_string(SETTINGS_FILE).ok();
+        for mode in LanguageMode::ALL {
+            save_language(mode);
+            assert_eq!(load_language(), mode);
+            assert_eq!(LanguageMode::from_setting(mode.as_setting()), mode);
+        }
+        match original {
+            Some(content) => {
+                let _ = std::fs::write(SETTINGS_FILE, content);
+            }
+            None => {
+                let _ = std::fs::remove_file(SETTINGS_FILE);
+            }
+        }
+    }
+}
+
 fn fft(re: &mut [f32], im: &mut [f32]) {
     let n = re.len();
     let mut j = 0usize;
@@ -556,36 +636,136 @@ fn join_transcripts(parts: &[String], overlapped: &[bool]) -> String {
     out.join(" ")
 }
 
+struct WhisperEngine {
+    ctx: Mutex<whisper_rs::WhisperContext>,
+}
+
+// whisper.cpp context is safe to use from the background transcription thread
+// while serialized behind the Mutex (one transcription at a time).
+unsafe impl Send for WhisperEngine {}
+unsafe impl Sync for WhisperEngine {}
+
+static WHISPER: OnceLock<Result<WhisperEngine, String>> = OnceLock::new();
+
+fn whisper_engine() -> Result<&'static WhisperEngine, String> {
+    match WHISPER.get_or_init(|| WhisperEngine::new().map_err(|e| e.to_string())) {
+        Ok(e) => Ok(e),
+        Err(e) => Err(e.clone()),
+    }
+}
+
+fn find_whisper_model_path() -> Option<PathBuf> {
+    let candidates = [
+        PathBuf::from("models/whisper/ggml-small.en.bin"),
+        PathBuf::from("models/whisper/ggml-small.bin"),
+        PathBuf::from("models/ggml-small.en.bin"),
+        PathBuf::from("models/ggml-small.bin"),
+    ];
+    candidates.into_iter().find(|p| p.exists())
+}
+
+impl WhisperEngine {
+    fn new() -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+        whisper_rs::install_logging_hooks();
+        let model_path = find_whisper_model_path().ok_or_else(|| {
+            "Whisper model not found. Download ggml-small.en.bin (see README.md) into models/whisper/."
+                .to_string()
+        })?;
+        let ctx = whisper_rs::WhisperContext::new_with_params(
+            model_path.to_str().ok_or("invalid whisper model path")?,
+            whisper_rs::WhisperContextParameters::default(),
+        )?;
+        eprintln!("Loaded Whisper model from {}", model_path.display());
+        Ok(Self { ctx: Mutex::new(ctx) })
+    }
+
+    fn transcribe_chunk(
+        &self,
+        samples: &[f32],
+    ) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
+        if samples.is_empty() {
+            return Ok(String::new());
+        }
+        let t0 = Instant::now();
+        let mut params =
+            whisper_rs::FullParams::new(whisper_rs::SamplingStrategy::Greedy { best_of: 1 });
+        params.set_language(Some("en"));
+        params.set_translate(false);
+        params.set_no_context(true);
+        params.set_print_special(false);
+        params.set_print_progress(false);
+        params.set_print_realtime(false);
+        params.set_print_timestamps(false);
+
+        let ctx = self.ctx.lock().map_err(|_| "whisper context lock poisoned")?;
+        let mut state = ctx.create_state()?;
+        state.full(params, samples)?;
+        let n = state.full_n_segments();
+        let mut out = String::new();
+        for i in 0..n {
+            let seg = state.get_segment(i).ok_or("invalid whisper segment")?;
+            out.push_str(seg.to_str()?);
+        }
+        eprintln!(
+            "  whisper chunk: {:.2}s audio, {:.2}s",
+            samples.len() as f64 / TARGET_SR as f64,
+            t0.elapsed().as_secs_f64()
+        );
+        Ok(out.trim().to_string())
+    }
+}
+
 /// Transcribe a WAV file using the local IndicConformer ONNX model.
 /// The WAV is converted to 16 kHz mono before inference.
 /// Long audio is split at pauses into chunks of at most ~25 seconds.
+#[allow(dead_code)]
 pub fn transcribe_wav(wav_path: &Path) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
-    transcribe_wav_with_progress(wav_path, &|_, _| {})
+    transcribe_wav_with_progress(wav_path, LanguageMode::Malayalam, &|_, _| {})
 }
 
-/// Same as 	ranscribe_wav but reports progress as (done_chunks, total_chunks).
+/// Same as `transcribe_wav` but reports progress as (done_chunks, total_chunks).
 pub fn transcribe_wav_with_progress(
     wav_path: &Path,
+    mode: LanguageMode,
     progress: &dyn Fn(usize, usize),
 ) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
     let t0 = Instant::now();
-    let engine = engine().map_err(|e| -> Box<dyn std::error::Error + Send + Sync> { e.into() })?;
     let wav = read_wav_16k_mono(wav_path)?;
     let chunks = split_at_pauses(&wav, 25.0);
     let total = chunks.len();
-    eprintln!("Audio {:.1}s split into {} chunk(s)", wav.len() as f64 / TARGET_SR as f64, total);
+    eprintln!("Audio {:.1}s split into {} chunk(s) (mode={})", wav.len() as f64 / TARGET_SR as f64, total, mode.label());
 
     let mut parts: Vec<String> = Vec::new();
     let mut overlapped: Vec<bool> = Vec::new();
-    for (i, chunk) in chunks.iter().enumerate() {
-        progress(i, total);
-        let text = transcribe_samples(engine, &chunk.samples)?;
-        if !text.is_empty() {
-            overlapped.push(chunk.overlap_prev);
-            parts.push(text);
+
+    match mode {
+        LanguageMode::English => {
+            let engine = whisper_engine()
+                .map_err(|e| -> Box<dyn std::error::Error + Send + Sync> { e.into() })?;
+            for (i, chunk) in chunks.iter().enumerate() {
+                progress(i, total);
+                let text = engine.transcribe_chunk(&chunk.samples)?;
+                if !text.is_empty() {
+                    overlapped.push(chunk.overlap_prev);
+                    parts.push(text);
+                }
+                progress(i + 1, total);
+            }
         }
-        progress(i + 1, total);
+        LanguageMode::Malayalam | LanguageMode::MalayalamEnglish => {
+            let engine = engine().map_err(|e| -> Box<dyn std::error::Error + Send + Sync> { e.into() })?;
+            for (i, chunk) in chunks.iter().enumerate() {
+                progress(i, total);
+                let text = transcribe_samples(engine, &chunk.samples)?;
+                if !text.is_empty() {
+                    overlapped.push(chunk.overlap_prev);
+                    parts.push(text);
+                }
+                progress(i + 1, total);
+            }
+        }
     }
+
     let joined = join_transcripts(&parts, &overlapped);
     eprintln!("Transcription done in {:.2}s ({} chunks)", t0.elapsed().as_secs_f64(), total);
     Ok(joined)
