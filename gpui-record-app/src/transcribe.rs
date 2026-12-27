@@ -314,15 +314,15 @@ impl Engine {
     }
 }
 
-/// Transcribe a WAV file using the local IndicConformer ONNX model.
-/// The WAV is converted to 16 kHz mono before inference.
-pub fn transcribe_wav(wav_path: &Path) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
-    let t0 = Instant::now();
-    let engine = engine().map_err(|e| -> Box<dyn std::error::Error + Send + Sync> { e.into() })?;
-    let wav = read_wav_16k_mono(wav_path)?;
-
+fn transcribe_samples(
+    engine: &Engine,
+    wav: &[f32],
+) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
+    if wav.is_empty() {
+        return Ok(String::new());
+    }
     let t1 = Instant::now();
-    let (features, feat_lens) = compute_features(&wav, &engine.fbanks);
+    let (features, feat_lens) = compute_features(wav, &engine.fbanks);
     let t_feat = t1.elapsed().as_secs_f64();
 
     let t2 = Instant::now();
@@ -356,15 +356,139 @@ pub fn transcribe_wav(wav_path: &Path) -> Result<String, Box<dyn std::error::Err
         }
         prev = best;
     }
-    let text = text.trim_start().to_string();
     let t_infer = t2.elapsed().as_secs_f64();
     eprintln!(
-        "Transcribed in {:.2}s total (features {:.2}s, ONNX {:.2}s), frames {} -> {}",
-        t0.elapsed().as_secs_f64(),
+        "  chunk: {:.2}s audio, features {:.2}s, ONNX {:.2}s, frames {} -> {}",
+        wav.len() as f64 / TARGET_SR as f64,
         t_feat,
         t_infer,
         frames,
         out_lens
     );
-    Ok(text)
+    Ok(text.trim().to_string())
+}
+
+/// Split 16 kHz mono audio into chunks of at most max_secs (default ~30s),
+/// preferring to cut at pauses (low-energy regions).
+fn split_at_pauses(wav: &[f32], max_secs: f32) -> Vec<Vec<f32>> {
+    let sr = TARGET_SR as usize;
+    let max_len = ((max_secs * TARGET_SR as f32) as usize).max(sr);
+    if wav.len() <= max_len {
+        return vec![wav.to_vec()];
+    }
+
+    // Frame RMS for pause detection.
+    let frame = (0.020 * TARGET_SR as f32) as usize; // 20ms
+    let frame = frame.max(1);
+    let n_frames = (wav.len() + frame - 1) / frame;
+    let mut rms = vec![0.0f32; n_frames];
+    for i in 0..n_frames {
+        let start = i * frame;
+        let end = (start + frame).min(wav.len());
+        let mut sum = 0.0f32;
+        for &s in &wav[start..end] {
+            sum += s * s;
+        }
+        rms[i] = (sum / (end - start).max(1) as f32).sqrt();
+    }
+
+    // Threshold: relative to overall RMS, with a floor.
+    let overall = (wav.iter().map(|s| s * s).sum::<f32>() / wav.len().max(1) as f32).sqrt();
+    let thresh = (overall * 0.15).max(0.003);
+
+    // Find pauses: contiguous runs of low-energy frames lasting >= 300ms.
+    let min_pause_frames = ((0.300 * TARGET_SR as f32) / frame as f32).ceil() as usize;
+    let mut pauses: Vec<(usize, usize)> = Vec::new(); // (start_sample, end_sample)
+    let mut i = 0usize;
+    while i < n_frames {
+        if rms[i] < thresh {
+            let start = i;
+            while i < n_frames && rms[i] < thresh {
+                i += 1;
+            }
+            let len = i - start;
+            if len >= min_pause_frames {
+                pauses.push((start * frame, (i * frame).min(wav.len())));
+            }
+        } else {
+            i += 1;
+        }
+    }
+
+    let mut chunks: Vec<Vec<f32>> = Vec::new();
+    let mut start = 0usize;
+    while start < wav.len() {
+        let remaining = wav.len() - start;
+        if remaining <= max_len {
+            chunks.push(wav[start..].to_vec());
+            break;
+        }
+        let window_end = (start + max_len).min(wav.len());
+        let window_start = start + (max_len / 2); // prefer split in the second half
+
+        // Pick a pause whose midpoint is inside [window_start, window_end], closest to window_end.
+        let mut best: Option<usize> = None;
+        let mut best_dist = usize::MAX;
+        for &(ps, pe) in &pauses {
+            let mid = ps + (pe - ps) / 2;
+            if mid >= window_start && mid <= window_end && mid > start + sr / 2 {
+                let dist = window_end - mid;
+                if dist < best_dist {
+                    best_dist = dist;
+                    best = Some(mid);
+                }
+            }
+        }
+        // Fallback: any pause after start+1s and before window_end.
+        if best.is_none() {
+            for &(ps, pe) in &pauses {
+                let mid = ps + (pe - ps) / 2;
+                if mid > start + sr / 2 && mid <= window_end {
+                    let dist = window_end.saturating_sub(mid);
+                    if dist < best_dist {
+                        best_dist = dist;
+                        best = Some(mid);
+                    }
+                }
+            }
+        }
+        let cut = best.unwrap_or(window_end);
+        let cut = cut.min(wav.len()).max(start + 1);
+        chunks.push(wav[start..cut].to_vec());
+        start = cut;
+    }
+    chunks
+}
+
+/// Transcribe a WAV file using the local IndicConformer ONNX model.
+/// The WAV is converted to 16 kHz mono before inference.
+/// Long audio is split at pauses into chunks of at most ~30 seconds.
+pub fn transcribe_wav(wav_path: &Path) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
+    transcribe_wav_with_progress(wav_path, &|_, _| {})
+}
+
+/// Same as 	ranscribe_wav but reports progress as (done_chunks, total_chunks).
+pub fn transcribe_wav_with_progress(
+    wav_path: &Path,
+    progress: &dyn Fn(usize, usize),
+) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
+    let t0 = Instant::now();
+    let engine = engine().map_err(|e| -> Box<dyn std::error::Error + Send + Sync> { e.into() })?;
+    let wav = read_wav_16k_mono(wav_path)?;
+    let chunks = split_at_pauses(&wav, 30.0);
+    let total = chunks.len();
+    eprintln!("Audio {:.1}s split into {} chunk(s)", wav.len() as f64 / TARGET_SR as f64, total);
+
+    let mut parts: Vec<String> = Vec::new();
+    for (i, chunk) in chunks.iter().enumerate() {
+        progress(i, total);
+        let text = transcribe_samples(engine, chunk)?;
+        if !text.is_empty() {
+            parts.push(text);
+        }
+        progress(i + 1, total);
+    }
+    let joined = parts.join(" ");
+    eprintln!("Transcription done in {:.2}s ({} chunks)", t0.elapsed().as_secs_f64(), total);
+    Ok(joined)
 }

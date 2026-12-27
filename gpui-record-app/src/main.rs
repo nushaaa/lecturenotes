@@ -38,6 +38,7 @@ struct RecordScreen {
     status: String,
     transcript: String,
     transcribing: bool,
+    progress: Arc<Mutex<(usize, usize)>>,
     pending_transcript: Arc<Mutex<Option<Result<(String, PathBuf), String>>>>,
 }
 
@@ -59,6 +60,7 @@ impl RecordScreen {
             status,
             transcript: String::new(),
             transcribing: false,
+            progress: Arc::new(Mutex::new((0, 0))),
             pending_transcript: Arc::new(Mutex::new(None)),
         };
 
@@ -85,8 +87,14 @@ impl RecordScreen {
                         this.level = 0.0;
                     }
 
-                    // Pick up background transcription result, if any.
+                    // Pick up background transcription result / progress, if any.
                     if this.transcribing {
+                        if let Ok(p) = this.progress.lock() {
+                            let (done, total) = *p;
+                            if total > 0 {
+                                this.status = format!("Transcribing... {done}/{total} chunks");
+                            }
+                        }
                         let result = this
                             .pending_transcript
                             .lock()
@@ -281,13 +289,21 @@ impl RecordScreen {
 
     fn start_transcription(&mut self, wav_path: PathBuf) {
         self.transcribing = true;
+        if let Ok(mut p) = self.progress.lock() {
+            *p = (0, 0);
+        }
         let pending = self.pending_transcript.clone();
+        let progress = self.progress.clone();
         let txt_path = wav_path.with_extension("txt");
         std::thread::spawn(move || {
-            // transcribe_wav reads the WAV and converts to 16 kHz mono internally.
-            let result = transcribe::transcribe_wav(&wav_path)
-                .map(|text| (text, txt_path))
-                .map_err(|e| e.to_string());
+            // transcribe_wav reads the WAV, converts to 16 kHz mono, splits at pauses, and transcribes.
+            let result = transcribe::transcribe_wav_with_progress(&wav_path, &|done, total| {
+                if let Ok(mut p) = progress.lock() {
+                    *p = (done, total);
+                }
+            })
+            .map(|text| (text, txt_path))
+            .map_err(|e| e.to_string());
             if let Ok(mut g) = pending.lock() {
                 *g = Some(result);
             }
