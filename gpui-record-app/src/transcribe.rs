@@ -1,4 +1,5 @@
 ﻿use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
 use ort::{inputs, session::Session, value::Value};
@@ -242,61 +243,97 @@ fn find_model_dir() -> PathBuf {
     PathBuf::from("models").join("indicconformer-ml-onnx")
 }
 
+struct Engine {
+    session: Mutex<Session>,
+    fbanks: Vec<f32>,
+    vocab: Vec<String>,
+}
+
+static ENGINE: OnceLock<Result<Engine, String>> = OnceLock::new();
+
+fn engine() -> Result<&'static Engine, String> {
+    match ENGINE.get_or_init(|| Engine::new().map_err(|e| e.to_string())) {
+        Ok(e) => Ok(e),
+        Err(e) => Err(e.clone()),
+    }
+}
+
+impl Engine {
+    fn new() -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+        let model_dir = find_model_dir();
+        let model_path = model_dir.join("model.onnx");
+        let vocab_path = model_dir.join("vocab.txt");
+
+        // fbanks is small and shipped with the app; look next to exe/cwd, then models dir.
+        let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf()));
+        let mut fbanks_candidates: Vec<PathBuf> = vec![
+            PathBuf::from("fbanks_nemo80.bin"),
+            PathBuf::from("gpui-record-app/fbanks_nemo80.bin"),
+            model_dir.join("fbanks_nemo80.bin"),
+        ];
+        if let Some(dir) = exe_dir {
+            fbanks_candidates.push(dir.join("fbanks_nemo80.bin"));
+        }
+        let fbanks_path = fbanks_candidates
+            .into_iter()
+            .find(|p| p.exists())
+            .unwrap_or_else(|| PathBuf::from("fbanks_nemo80.bin"));
+
+        if !model_path.exists() {
+            return Err(format!(
+                "Model not found at {}. Download the model (see README.md) into models/indicconformer-ml-onnx/.",
+                model_path.display()
+            )
+            .into());
+        }
+        if !vocab_path.exists() {
+            return Err(format!("Vocab not found at {}.", vocab_path.display()).into());
+        }
+        if !fbanks_path.exists() {
+            return Err(format!(
+                "fbanks_nemo80.bin not found (looked in working dir and {}).",
+                model_dir.display()
+            )
+            .into());
+        }
+
+        let fbanks = load_fbanks(&fbanks_path)?;
+        let vocab = load_vocab(&vocab_path)?;
+
+        // Initialize ORT environment once for the whole process, then load the model once.
+        let env = ort::init().with_name("indicconformer-rust").build()?;
+        let env = Box::leak(Box::new(env));
+        let session = Session::builder(env)?.commit_from_file(&model_path)?;
+        eprintln!("Loaded IndicConformer model");
+
+        Ok(Self {
+            session: Mutex::new(session),
+            fbanks,
+            vocab,
+        })
+    }
+}
+
 /// Transcribe a WAV file using the local IndicConformer ONNX model.
 /// The WAV is converted to 16 kHz mono before inference.
 pub fn transcribe_wav(wav_path: &Path) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
     let t0 = Instant::now();
-    let model_dir = find_model_dir();
-    let model_path = model_dir.join("model.onnx");
-    let vocab_path = model_dir.join("vocab.txt");
-
-    // fbanks is small and shipped with the app; look next to exe/cwd, then models dir.
-    let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf()));
-    let mut fbanks_candidates: Vec<PathBuf> = vec![
-        PathBuf::from("fbanks_nemo80.bin"),
-        PathBuf::from("gpui-record-app/fbanks_nemo80.bin"),
-        model_dir.join("fbanks_nemo80.bin"),
-    ];
-    if let Some(dir) = exe_dir {
-        fbanks_candidates.push(dir.join("fbanks_nemo80.bin"));
-    }
-    let fbanks_path = fbanks_candidates.into_iter().find(|p| p.exists()).unwrap_or_else(|| PathBuf::from("fbanks_nemo80.bin"));
-
-    if !model_path.exists() {
-        return Err(format!(
-            "Model not found at {}. Download the model (see README.md) into models/indicconformer-ml-onnx/.",
-            model_path.display()
-        ).into());
-    }
-    if !vocab_path.exists() {
-        return Err(format!("Vocab not found at {}.", vocab_path.display()).into());
-    }
-    if !fbanks_path.exists() {
-        return Err(format!("fbanks_nemo80.bin not found (looked in working dir and {}).", model_dir.display()).into());
-    }
-
-    let fbanks = load_fbanks(&fbanks_path)?;
-    let vocab = load_vocab(&vocab_path)?;
+    let engine = engine().map_err(|e| -> Box<dyn std::error::Error + Send + Sync> { e.into() })?;
     let wav = read_wav_16k_mono(wav_path)?;
 
-    let env = ort::init().with_name("indicconformer-rust").build()?;
-    let mut session = Session::builder(&env)?.commit_from_file(&model_path)?;
-    eprintln!("Loaded model in {:.2}s", t0.elapsed().as_secs_f64());
-
     let t1 = Instant::now();
-    let (features, feat_lens) = compute_features(&wav, &fbanks);
+    let (features, feat_lens) = compute_features(&wav, &engine.fbanks);
     let t_feat = t1.elapsed().as_secs_f64();
 
     let t2 = Instant::now();
     let audio = Value::from_array(([1usize, N_MELS, features.len() / N_MELS], features))?;
     let length = Value::from_array(([1usize], vec![feat_lens as i64]))?;
+    let mut session = engine.session.lock().map_err(|_| "session lock poisoned")?;
     let outputs = session.run(inputs![
         "audio_signal" => audio,
         "length" => length
     ])?;
     let (shape, logprobs) = outputs["logprobs"].try_extract_tensor::<f32>()?;
-    let t_infer = t2.elapsed().as_secs_f64();
-
     let frames = shape[1] as usize;
     let classes = shape[2] as usize;
     let out_lens = (feat_lens - 1) / 4 + 1; // subsampling_factor = 4
@@ -315,11 +352,12 @@ pub fn transcribe_wav(wav_path: &Path) -> Result<String, Box<dyn std::error::Err
             }
         }
         if best != BLANK && best != prev {
-            text.push_str(&vocab[best]);
+            text.push_str(&engine.vocab[best]);
         }
         prev = best;
     }
     let text = text.trim_start().to_string();
+    let t_infer = t2.elapsed().as_secs_f64();
     eprintln!(
         "Transcribed in {:.2}s total (features {:.2}s, ONNX {:.2}s), frames {} -> {}",
         t0.elapsed().as_secs_f64(),
