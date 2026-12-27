@@ -5,6 +5,7 @@ Work in progress. This is a personal learning space for Rust and GUI experiments
 ## What's in here
 
 - `gpui-button-app` — a tiny Rust app built with `gpui-kit`. It opens a window with a single "Click me" button and prints `Button clicked!` to the console each time you click it.
+- `gpui-record-app` — offline lecture recorder and notes app (Record + Notes tabs). Records the microphone to a local WAV, transcribes it in the background, and lets you read, edit, copy, and export saved transcripts.
 
 ## Building and running
 
@@ -125,6 +126,17 @@ The **English** mode uses **Whisper small** via `whisper-rs` (whisper.cpp), offl
    (You can also place `ggml-small.bin` in the same folder; the app will use it if `ggml-small.en.bin` is not present.)
 
 3. Building `whisper-rs` needs the CMake, Git, and `libclang==18.1.1` prerequisites listed under [Prerequisites on a fresh Windows machine](#prerequisites-on-a-fresh-windows-machine).
+
+## Notes screen
+
+Use the **Notes** tab in the top bar to manage past recordings (newest first):
+
+- Select a recording to read and edit its transcript.
+- **Save** (also done automatically when switching recordings or tabs) writes edits back to the
+  `.txt` file next to the WAV, so notes persist after restarting the app.
+- **Copy** puts the current transcript on the clipboard.
+- **Export .txt** / **Export .md** write a copy into `recordings/exports/` (the `.md` file includes
+  a `# <recording>` heading).
 
 Notes:
 - The app converts recordings to **16 kHz mono** before transcription.

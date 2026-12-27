@@ -12,9 +12,10 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+mod notes;
 mod transcribe;
 
-const SAVE_DIR: &str = "recordings";
+pub(crate) const SAVE_DIR: &str = "recordings";
 const METER_WIDTH: f32 = 420.0;
 
 /// Everything the audio callback needs to share with the UI thread.
@@ -599,6 +600,124 @@ impl Render for RecordScreen {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    Record,
+    Notes,
+}
+
+/// Top-level shell with navigation between the Record and Notes screens.
+struct AppShell {
+    active: Tab,
+    record: Entity<RecordScreen>,
+    notes: Entity<notes::NotesScreen>,
+}
+
+impl AppShell {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let record = cx.new(RecordScreen::new);
+        let notes = cx.new(|cx| notes::NotesScreen::new(window, cx));
+        Self {
+            active: Tab::Record,
+            record,
+            notes,
+        }
+    }
+
+    fn switch_to(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
+        if self.active == tab {
+            return;
+        }
+        if self.active == Tab::Notes {
+            // Save any edits before leaving the Notes screen.
+            self.notes
+                .update(cx, |notes, cx| notes.save_current(cx, false));
+        }
+        if tab == Tab::Notes {
+            // Pick up recordings/transcripts created since the last visit.
+            self.notes
+                .update(cx, |notes, cx| notes.refresh(window, cx));
+        }
+        self.active = tab;
+        cx.notify();
+    }
+}
+
+impl Render for AppShell {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let active = self.active;
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(0x181825))
+            .text_color(rgb(0xcdd6f4))
+            // Navigation bar
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .px(px(16.))
+                    .py(px(10.))
+                    .bg(rgb(0x11111b))
+                    .border_b_1()
+                    .border_color(rgb(0x313244))
+                    .child(
+                        div()
+                            .id("tab-record")
+                            .px(px(16.))
+                            .py(px(6.))
+                            .rounded(px(8.))
+                            .bg(if active == Tab::Record {
+                                rgb(0x313244)
+                            } else {
+                                rgb(0x11111b)
+                            })
+                            .text_color(if active == Tab::Record {
+                                rgb(0xcdd6f4)
+                            } else {
+                                rgb(0x9399b2)
+                            })
+                            .on_click(cx.listener(|view, _, window, cx| {
+                                view.switch_to(Tab::Record, window, cx);
+                            }))
+                            .child("Record"),
+                    )
+                    .child(
+                        div()
+                            .id("tab-notes")
+                            .px(px(16.))
+                            .py(px(6.))
+                            .rounded(px(8.))
+                            .bg(if active == Tab::Notes {
+                                rgb(0x313244)
+                            } else {
+                                rgb(0x11111b)
+                            })
+                            .text_color(if active == Tab::Notes {
+                                rgb(0xcdd6f4)
+                            } else {
+                                rgb(0x9399b2)
+                            })
+                            .on_click(cx.listener(|view, _, window, cx| {
+                                view.switch_to(Tab::Notes, window, cx);
+                            }))
+                            .child("Notes"),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .child(match active {
+                        Tab::Record => self.record.clone().into_any_element(),
+                        Tab::Notes => self.notes.clone().into_any_element(),
+                    }),
+            )
+    }
+}
+
 fn main() {
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
@@ -607,20 +726,20 @@ fn main() {
             gpui_kit::open_window(
                 WindowOptions {
                     titlebar: Some(TitlebarOptions {
-                        title: Some("Lecture Notes – Record".into()),
+                        title: Some("Lecture Notes".into()),
                         ..Default::default()
                     }),
                     window_bounds: Some(WindowBounds::Windowed(Bounds {
                         origin: point(px(120.), px(80.)),
                         size: Size {
-                            width: px(560.),
-                            height: px(700.),
+                            width: px(900.),
+                            height: px(760.),
                         },
                     })),
                     ..Default::default()
                 },
                 cx,
-                |_, cx| cx.new(RecordScreen::new),
+                |window, cx| cx.new(|cx| AppShell::new(window, cx)),
             )
             .detach_and_log_err(cx);
         });
