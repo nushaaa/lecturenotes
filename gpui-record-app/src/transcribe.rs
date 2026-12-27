@@ -368,13 +368,24 @@ fn transcribe_samples(
     Ok(text.trim().to_string())
 }
 
-/// Split 16 kHz mono audio into chunks of at most max_secs (default ~30s),
-/// preferring to cut at pauses (low-energy regions).
-fn split_at_pauses(wav: &[f32], max_secs: f32) -> Vec<Vec<f32>> {
+#[derive(Clone)]
+struct AudioChunk {
+    samples: Vec<f32>,
+    /// This chunk overlaps with the previous chunk (no real silence boundary).
+    overlap_prev: bool,
+}
+
+/// Split 16 kHz mono audio into chunks of ~15-25 seconds.
+/// Prefers the longest real silence in each window; if none, overlaps slightly.
+fn split_at_pauses(wav: &[f32], max_secs: f32) -> Vec<AudioChunk> {
     let sr = TARGET_SR as usize;
     let max_len = ((max_secs * TARGET_SR as f32) as usize).max(sr);
+    let min_secs = (max_secs * 0.6).max(5.0); // ~15s when max is 25s
+    let min_len = ((min_secs * TARGET_SR as f32) as usize).min(max_len.saturating_sub(sr));
+    let overlap_len = ((1.5 * TARGET_SR as f32) as usize).min(sr * 3); // ~1.5s overlap fallback
+
     if wav.len() <= max_len {
-        return vec![wav.to_vec()];
+        return vec![AudioChunk { samples: wav.to_vec(), overlap_prev: false }];
     }
 
     // Frame RMS for pause detection.
@@ -383,86 +394,171 @@ fn split_at_pauses(wav: &[f32], max_secs: f32) -> Vec<Vec<f32>> {
     let n_frames = (wav.len() + frame - 1) / frame;
     let mut rms = vec![0.0f32; n_frames];
     for i in 0..n_frames {
-        let start = i * frame;
-        let end = (start + frame).min(wav.len());
+        let start_f = i * frame;
+        let end_f = (start_f + frame).min(wav.len());
         let mut sum = 0.0f32;
-        for &s in &wav[start..end] {
+        for &s in &wav[start_f..end_f] {
             sum += s * s;
         }
-        rms[i] = (sum / (end - start).max(1) as f32).sqrt();
+        rms[i] = (sum / (end_f - start_f).max(1) as f32).sqrt();
     }
 
-    // Threshold: relative to overall RMS, with a floor.
     let overall = (wav.iter().map(|s| s * s).sum::<f32>() / wav.len().max(1) as f32).sqrt();
     let thresh = (overall * 0.15).max(0.003);
 
-    // Find pauses: contiguous runs of low-energy frames lasting >= 300ms.
+    // Real pauses: contiguous low-energy runs lasting >= 300ms.
     let min_pause_frames = ((0.300 * TARGET_SR as f32) / frame as f32).ceil() as usize;
     let mut pauses: Vec<(usize, usize)> = Vec::new(); // (start_sample, end_sample)
     let mut i = 0usize;
     while i < n_frames {
         if rms[i] < thresh {
-            let start = i;
+            let start_p = i;
             while i < n_frames && rms[i] < thresh {
                 i += 1;
             }
-            let len = i - start;
-            if len >= min_pause_frames {
-                pauses.push((start * frame, (i * frame).min(wav.len())));
+            let len_frames = i - start_p;
+            if len_frames >= min_pause_frames {
+                pauses.push((start_p * frame, (i * frame).min(wav.len())));
             }
         } else {
             i += 1;
         }
     }
 
-    let mut chunks: Vec<Vec<f32>> = Vec::new();
+    let mut chunks: Vec<AudioChunk> = Vec::new();
     let mut start = 0usize;
+    let mut pending_overlap = false;
     while start < wav.len() {
         let remaining = wav.len() - start;
         if remaining <= max_len {
-            chunks.push(wav[start..].to_vec());
+            chunks.push(AudioChunk { samples: wav[start..].to_vec(), overlap_prev: pending_overlap });
             break;
         }
-        let window_end = (start + max_len).min(wav.len());
-        let window_start = start + (max_len / 2); // prefer split in the second half
 
-        // Pick a pause whose midpoint is inside [window_start, window_end], closest to window_end.
-        let mut best: Option<usize> = None;
-        let mut best_dist = usize::MAX;
+        let window_start = start + min_len;
+        let window_end = (start + max_len).min(wav.len());
+
+        // Pick the LONGEST real silence whose midpoint lies inside [window_start, window_end].
+        let mut best_pause: Option<(usize, usize)> = None; // (mid, pause_len_samples)
         for &(ps, pe) in &pauses {
             let mid = ps + (pe - ps) / 2;
+            let pause_len = pe.saturating_sub(ps);
             if mid >= window_start && mid <= window_end && mid > start + sr / 2 {
-                let dist = window_end - mid;
-                if dist < best_dist {
-                    best_dist = dist;
-                    best = Some(mid);
-                }
-            }
-        }
-        // Fallback: any pause after start+1s and before window_end.
-        if best.is_none() {
-            for &(ps, pe) in &pauses {
-                let mid = ps + (pe - ps) / 2;
-                if mid > start + sr / 2 && mid <= window_end {
-                    let dist = window_end.saturating_sub(mid);
-                    if dist < best_dist {
-                        best_dist = dist;
-                        best = Some(mid);
+                match best_pause {
+                    None => best_pause = Some((mid, pause_len)),
+                    Some((best_mid, best_len)) => {
+                        let window_mid = start + ((min_len + max_len) / 2);
+                        let better = pause_len > best_len
+                            || (pause_len == best_len
+                                && mid.abs_diff(window_mid) < best_mid.abs_diff(window_mid));
+                        if better {
+                            best_pause = Some((mid, pause_len));
+                        }
                     }
                 }
             }
         }
-        let cut = best.unwrap_or(window_end);
-        let cut = cut.min(wav.len()).max(start + 1);
-        chunks.push(wav[start..cut].to_vec());
-        start = cut;
+
+        if let Some((cut, pause_len)) = best_pause {
+            let cut = cut.min(wav.len()).max(start + 1);
+            eprintln!(
+                "  split: cut at {:.2}s (pause {:.0}ms) chunk {:.2}s",
+                cut as f64 / sr as f64,
+                pause_len as f64 / sr as f64 * 1000.0,
+                (cut - start) as f64 / sr as f64
+            );
+            chunks.push(AudioChunk { samples: wav[start..cut].to_vec(), overlap_prev: pending_overlap });
+            start = cut;
+            pending_overlap = false;
+        } else {
+            // No real silence: cut at max_len and overlap next chunk slightly.
+            let cut = window_end.min(wav.len());
+            eprintln!(
+                "  split: no silence in window, hard cut at {:.2}s with {:.1}s overlap (chunk {:.2}s)",
+                cut as f64 / sr as f64,
+                overlap_len as f64 / sr as f64,
+                (cut - start) as f64 / sr as f64
+            );
+            chunks.push(AudioChunk { samples: wav[start..cut].to_vec(), overlap_prev: pending_overlap });
+            let next_start = cut.saturating_sub(overlap_len);
+            if next_start > start {
+                start = next_start;
+                pending_overlap = true;
+            } else {
+                start = cut;
+                pending_overlap = false;
+            }
+        }
     }
+
     chunks
+}
+
+fn normalize_word(w: &str) -> String {
+    w.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(|c| c.to_lowercase())
+        .collect()
+}
+
+fn join_transcripts(parts: &[String], overlapped: &[bool]) -> String {
+    let mut out: Vec<String> = Vec::new();
+    for (idx, part) in parts.iter().enumerate() {
+        let words: Vec<&str> = part.split_whitespace().collect();
+        if words.is_empty() {
+            continue;
+        }
+        if idx == 0 || !overlapped.get(idx).copied().unwrap_or(false) || out.is_empty() {
+            out.extend(words.iter().map(|s| s.to_string()));
+            continue;
+        }
+        // Overlap join: remove duplicated words at boundary.
+        let max_k = out.len().min(words.len()).min(30);
+        let mut best_k = 0usize;
+        for k in 1..=max_k {
+            let tail = &out[out.len() - k..];
+            let head = &words[..k];
+            let matches = tail
+                .iter()
+                .zip(head.iter())
+                .filter(|(a, b)| normalize_word(a) == normalize_word(b))
+                .count();
+            // Accept if almost all words match (allows minor ASR variation).
+            let needed = if k <= 2 { k } else { (k * 2) / 3 + 1 };
+            if matches >= needed {
+                best_k = k;
+            }
+        }
+        // If no strong match, try a smaller exact-ish match of >=2 words.
+        if best_k == 0 {
+            for k in (2..=max_k).rev() {
+                let tail = &out[out.len() - k..];
+                let head = &words[..k];
+                let matches = tail
+                    .iter()
+                    .zip(head.iter())
+                    .filter(|(a, b)| normalize_word(a) == normalize_word(b))
+                    .count();
+                if matches == k {
+                    best_k = k;
+                    break;
+                }
+            }
+        }
+        if best_k > 0 {
+            eprintln!("  join: removed {} overlapping word(s)", best_k);
+            out.extend(words[best_k..].iter().map(|s| s.to_string()));
+        } else {
+            eprintln!("  join: overlap boundary but no duplicate words found, concatenating");
+            out.extend(words.iter().map(|s| s.to_string()));
+        }
+    }
+    out.join(" ")
 }
 
 /// Transcribe a WAV file using the local IndicConformer ONNX model.
 /// The WAV is converted to 16 kHz mono before inference.
-/// Long audio is split at pauses into chunks of at most ~30 seconds.
+/// Long audio is split at pauses into chunks of at most ~25 seconds.
 pub fn transcribe_wav(wav_path: &Path) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
     transcribe_wav_with_progress(wav_path, &|_, _| {})
 }
@@ -475,20 +571,22 @@ pub fn transcribe_wav_with_progress(
     let t0 = Instant::now();
     let engine = engine().map_err(|e| -> Box<dyn std::error::Error + Send + Sync> { e.into() })?;
     let wav = read_wav_16k_mono(wav_path)?;
-    let chunks = split_at_pauses(&wav, 30.0);
+    let chunks = split_at_pauses(&wav, 25.0);
     let total = chunks.len();
     eprintln!("Audio {:.1}s split into {} chunk(s)", wav.len() as f64 / TARGET_SR as f64, total);
 
     let mut parts: Vec<String> = Vec::new();
+    let mut overlapped: Vec<bool> = Vec::new();
     for (i, chunk) in chunks.iter().enumerate() {
         progress(i, total);
-        let text = transcribe_samples(engine, chunk)?;
+        let text = transcribe_samples(engine, &chunk.samples)?;
         if !text.is_empty() {
+            overlapped.push(chunk.overlap_prev);
             parts.push(text);
         }
         progress(i + 1, total);
     }
-    let joined = parts.join(" ");
+    let joined = join_transcripts(&parts, &overlapped);
     eprintln!("Transcription done in {:.2}s ({} chunks)", t0.elapsed().as_secs_f64(), total);
     Ok(joined)
 }
