@@ -8,14 +8,43 @@ Work in progress. This is a personal learning space for Rust and GUI experiments
 
 ## Building and running
 
-On Windows, this uses the MSVC Rust toolchain (`stable-x86_64-pc-windows-msvc`) and Visual Studio C++ Build Tools:
+### Prerequisites on a fresh Windows machine
+
+1. **Rust (MSVC toolchain)** and **Visual Studio C++ Build Tools** with the *Desktop development with C++* workload:
+   ```powershell
+   rustup default stable-x86_64-pc-windows-msvc
+   ```
+2. **CMake** — needed by `whisper-rs` (whisper.cpp):
+   ```powershell
+   winget install Kitware.CMake
+   ```
+3. **Git on `PATH`** — whisper.cpp's build script invokes `git`. Install Git for Windows (or ensure `C:\Program Files\Git\cmd` is in your `PATH`) and open a **new** PowerShell window so the change takes effect:
+   ```powershell
+   winget install Git.Git
+   ```
+4. **Python with `libclang==18.1.1`** — `bindgen` (used by `whisper-rs`) needs `libclang.dll`:
+   ```powershell
+   winget install Python.Python.3.13
+   python -m pip install libclang==18.1.1
+   ```
+   Point `LIBCLANG_PATH` at the folder containing `libclang.dll` (adjust the Python version in the path):
+   ```powershell
+   $env:LIBCLANG_PATH = "$env:LOCALAPPDATA\Programs\Python\Python313\Lib\site-packages\clang\native"
+   ```
+   **Use `libclang==18.1.1`** (or LLVM 18's `libclang.dll`). Newer libclang versions (19+) fail while generating the whisper.cpp bindings with `E0080`, so do not upgrade to them.
+
+### Run the apps
+
+Build and run from the app folder so it finds its local `models/`, `recordings/`, and `fbanks_nemo80.bin`:
 
 ```powershell
-rustup default stable-x86_64-pc-windows-msvc
-cd gpui-button-app
+cd gpui-record-app
+$env:LIBCLANG_PATH = "$env:LOCALAPPDATA\Programs\Python\Python313\Lib\site-packages\clang\native"
 cargo build
 cargo run
 ```
+
+(For the small starter demo: `cd gpui-button-app; cargo build; cargo run`.)
 
 More examples and notes may be added as the project grows.
 
@@ -46,18 +75,19 @@ The Record screen has a **Class language** dropdown with three modes (remembered
 - **English** — Whisper small through `whisper-rs`, with the language explicitly set to `en`
 
 Reason: Whisper small did well on English, while IndicConformer handles Malayalam and mixed speech
-accurately but writes English words in Malayalam script.
+accurately but is a Malayalam-only model: **in `Malayalam + English` mode, English words appear
+transliterated in Malayalam script** (not Latin script), and output has no punctuation.
 
 ## Model setup
 
-Model files are large and are **not committed** to git. Keep `models/` and `recordings/` out of git (already in `.gitignore`).
+Model files are large and are **not committed** to git. Keep `models/` and `recordings/` out of git (already in `.gitignore`). The examples below assume you run the app from `gpui-record-app` (i.e. `cd gpui-record-app` first); the app looks for `models/` and `recordings/` relative to the working directory.
 
 ### IndicConformer (Malayalam / Malayalam + English)
 
 The Record app uses the **AI4Bharat IndicConformer (Malayalam) ONNX** model (MIT-licensed export by OpenVoiceOS) for the **Malayalam** and **Malayalam + English** modes.
 
 1. Create the model folder (git-ignored):
-   - `models/indicconformer-ml-onnx/` (next to where you run the app / the repo root)
+   - `gpui-record-app\models\indicconformer-ml-onnx\`
 
 2. Download these files from the Hugging Face repo [`OpenVoiceOS/ai4bharat-indicconformer-ml-onnx`](https://huggingface.co/OpenVoiceOS/ai4bharat-indicconformer-ml-onnx) into that folder:
    - `model.onnx`
@@ -65,7 +95,7 @@ The Record app uses the **AI4Bharat IndicConformer (Malayalam) ONNX** model (MIT
    - `vocab.txt`
    - `config.json` (optional, for reference)
 
-   Example (PowerShell, from the repo root):
+   Example (PowerShell, from `gpui-record-app`):
    ```powershell
    mkdir models\indicconformer-ml-onnx -Force
    $base = "https://huggingface.co/OpenVoiceOS/ai4bharat-indicconformer-ml-onnx/resolve/main"
@@ -81,12 +111,12 @@ The Record app uses the **AI4Bharat IndicConformer (Malayalam) ONNX** model (MIT
 The **English** mode uses **Whisper small** via `whisper-rs` (whisper.cpp), offline, with language forced to `en`.
 
 1. Create the model folder (git-ignored):
-   - `models/whisper/`
+   - `gpui-record-app\models\whisper\`
 
 2. Download the GGML Whisper small English model (`ggml-small.en.bin`) into that folder. Official source (whisper.cpp / ggerganov):
    - https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.en.bin
 
-   Example (PowerShell, from the repo root):
+   Example (PowerShell, from `gpui-record-app`):
    ```powershell
    mkdir models\whisper -Force
    Invoke-WebRequest "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.en.bin" -OutFile models\whisper\ggml-small.en.bin
@@ -94,13 +124,7 @@ The **English** mode uses **Whisper small** via `whisper-rs` (whisper.cpp), offl
 
    (You can also place `ggml-small.bin` in the same folder; the app will use it if `ggml-small.en.bin` is not present.)
 
-3. Build prerequisites for `whisper-rs` (whisper.cpp): CMake and `libclang` (LLVM) are required by `bindgen`.
-   On Windows, install Visual Studio C++ Build Tools and LLVM (`winget install LLVM.LLVM`). If `libclang.dll`
-   is not found automatically, set `LIBCLANG_PATH` to the folder containing it, for example:
-   ```powershell
-   $env:LIBCLANG_PATH = "C:\Program Files\LLVM\bin"
-   cargo build
-   ```
+3. Building `whisper-rs` needs the CMake, Git, and `libclang==18.1.1` prerequisites listed under [Prerequisites on a fresh Windows machine](#prerequisites-on-a-fresh-windows-machine).
 
 Notes:
 - The app converts recordings to **16 kHz mono** before transcription.
