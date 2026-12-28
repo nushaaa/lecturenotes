@@ -10,6 +10,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::settings::AppSettings;
+use crate::theme;
 
 const PREVIEW_CHARS: usize = 140;
 
@@ -157,10 +158,10 @@ impl Render for NotesScreen {
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(0x181825))
-            .text_color(rgb(0xcdd6f4))
-            .p(px(20.))
-            .gap(px(14.))
+            .bg(rgb(theme::BACKGROUND))
+            .text_color(rgb(theme::TEXT))
+            .p(px(theme::PAD))
+            .gap(px(theme::GAP))
             .child(
                 div()
                     .flex()
@@ -175,7 +176,7 @@ impl Render for NotesScreen {
                     .child(
                         div()
                             .text_sm()
-                            .text_color(rgb(0x9399b2))
+                            .text_color(rgb(theme::SECONDARY_TEXT))
                             .child(format!(
                                 "{count} recording(s) in {}",
                                 AppSettings::load().notes_dir.display()
@@ -191,6 +192,7 @@ impl Render for NotesScreen {
                     .child(
                         Button::new("notes-refresh")
                             .label("Refresh")
+                            .rounded(px(theme::RADIUS_SM))
                             .on_click(cx.listener(|view, _, window, cx| {
                                 view.refresh(window, cx);
                                 cx.notify();
@@ -200,6 +202,7 @@ impl Render for NotesScreen {
                         Button::new("notes-save")
                             .primary()
                             .label("Save")
+                            .rounded(px(theme::RADIUS_SM))
                             .on_click(cx.listener(|view, _, _, cx| {
                                 if view.selected.is_none() {
                                     view.status = "Select a recording first.".to_string();
@@ -212,6 +215,7 @@ impl Render for NotesScreen {
                     .child(
                         Button::new("notes-copy")
                             .label("Copy")
+                            .rounded(px(theme::RADIUS_SM))
                             .on_click(cx.listener(|view, _, _, cx| {
                                 view.copy_transcript(cx);
                                 cx.notify();
@@ -220,6 +224,7 @@ impl Render for NotesScreen {
                     .child(
                         Button::new("notes-export-txt")
                             .label("Export .txt")
+                            .rounded(px(theme::RADIUS_SM))
                             .on_click(cx.listener(|view, _, _, cx| {
                                 view.export("txt", cx);
                                 cx.notify();
@@ -228,6 +233,7 @@ impl Render for NotesScreen {
                     .child(
                         Button::new("notes-export-md")
                             .label("Export .md")
+                            .rounded(px(theme::RADIUS_SM))
                             .on_click(cx.listener(|view, _, _, cx| {
                                 view.export("md", cx);
                                 cx.notify();
@@ -239,33 +245,29 @@ impl Render for NotesScreen {
                 div()
                     .flex()
                     .flex_1()
-                    .gap(px(14.))
+                    .gap(px(theme::GAP))
                     .min_h(px(320.))
                     .child(
-                        div()
+                        theme::panel()
                             .w(px(280.))
                             .flex()
                             .flex_col()
                             .gap(px(6.))
-                            .p(px(8.))
-                            .rounded(px(8.))
-                            .bg(rgb(0x1e1e2e))
-                            .border_1()
-                            .border_color(rgb(0x45475a))
+                            .p(px(10.))
                             .overflow_y_scrollbar()
                             .children(self.entries.iter().enumerate().map(|(index, entry)| {
                                 let active = Some(entry.stem.as_str()) == selected_stem;
                                 div()
                                     .id(("note", index))
-                                    .px(px(10.))
-                                    .py(px(8.))
-                                    .rounded(px(8.))
-                                    .bg(if active { rgb(0x313244) } else { rgb(0x1e1e2e) })
+                                    .px(px(12.))
+                                    .py(px(10.))
+                                    .rounded(px(theme::RADIUS_SM))
+                                    .bg(if active { rgb(theme::PRIMARY) } else { rgb(theme::PANEL) })
                                     .border_1()
                                     .border_color(if active {
-                                        rgb(0x89b4fa)
+                                        rgb(theme::PRIMARY)
                                     } else {
-                                        rgb(0x45475a)
+                                        rgb(theme::BORDER)
                                     })
                                     .on_click(cx.listener(move |view, _, window, cx| {
                                         view.select(index, window, cx);
@@ -276,9 +278,9 @@ impl Render for NotesScreen {
                                             .text_sm()
                                             .font_weight(gpui::FontWeight::MEDIUM)
                                             .text_color(if active {
-                                                rgb(0xcdd6f4)
+                                                rgb(theme::WHITE)
                                             } else {
-                                                rgb(0xbac2de)
+                                                rgb(theme::TEXT)
                                             })
                                             .child(entry.label.clone()),
                                     )
@@ -286,9 +288,9 @@ impl Render for NotesScreen {
                                         div()
                                             .text_xs()
                                             .text_color(if active {
-                                                rgb(0xbac2de)
+                                                rgb(theme::WHITE)
                                             } else {
-                                                rgb(0x9399b2)
+                                                rgb(theme::SECONDARY_TEXT)
                                             })
                                             .child(entry.preview.clone()),
                                     )
@@ -298,21 +300,23 @@ impl Render for NotesScreen {
                                     div()
                                         .p(px(12.))
                                         .text_sm()
-                                        .text_color(rgb(0x9399b2))
+                                        .text_color(rgb(theme::DISABLED_TEXT))
                                         .child("No recordings yet."),
                                 )
                             }),
                     )
                     .child(
-                        div()
+                        theme::panel()
                             .flex()
                             .flex_1()
                             .flex_col()
-                            .gap(px(8.))
+                            .gap(px(10.))
+                            .p(px(16.))
                             .child(
                                 div()
                                     .text_sm()
-                                    .text_color(rgb(0x9399b2))
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(rgb(theme::SECONDARY_TEXT))
                                     .child(if has_selection {
                                         format!(
                                             "Transcript — {}",
@@ -325,14 +329,18 @@ impl Render for NotesScreen {
                             .child(
                                 Textarea::new(&self.editor)
                                     .h(px(340.))
-                                    .appearance(false)
-                                    .bordered(true),
+                                    .appearance(true)
+                                    .bordered(true)
+                                    .bg(rgb(theme::PANEL))
+                                    .border_color(rgb(theme::BORDER))
+                                    .rounded(px(theme::RADIUS_SM))
+                                    .font_family(theme::FONT),
                             )
                             .when(!has_selection, |this| {
                                 this.child(
                                     div()
                                         .text_sm()
-                                        .text_color(rgb(0x6c7086))
+                                        .text_color(rgb(theme::DISABLED_TEXT))
                                         .child("Select a recording to read and edit its transcript."),
                                 )
                             }),
@@ -341,7 +349,7 @@ impl Render for NotesScreen {
             .child(
                 div()
                     .text_sm()
-                    .text_color(rgb(0xbac2de))
+                    .text_color(rgb(theme::SECONDARY_TEXT))
                     .child(self.status.clone()),
             )
     }

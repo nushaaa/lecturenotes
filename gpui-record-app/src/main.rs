@@ -16,11 +16,10 @@ use gpui_kit::*;
 
 mod notes;
 mod settings;
+mod theme;
 mod transcribe;
 
 use settings::{AppSettings, SpeechModel};
-
-const METER_WIDTH: f32 = 420.0;
 
 /// Everything the audio callback needs to share with the UI thread.
 struct AudioCapture {
@@ -399,7 +398,8 @@ impl Render for RecordScreen {
             .get(self.selected)
             .cloned()
             .unwrap_or_else(|| "System default".to_string());
-        let meter_fill = (self.level * METER_WIDTH).clamp(0.0, METER_WIDTH);
+        let meter_width = theme::METER_WIDTH;
+        let meter_fill = (self.level * meter_width).clamp(0.0, meter_width);
 
         div()
             .size_full()
@@ -407,10 +407,10 @@ impl Render for RecordScreen {
             .flex_col()
             .items_center()
             .justify_center()
-            .bg(rgb(0x181825))
-            .text_color(rgb(0xcdd6f4))
-            .p(px(32.))
-            .gap(px(20.))
+            .bg(rgb(theme::BACKGROUND))
+            .text_color(rgb(theme::TEXT))
+            .p(px(theme::PAD))
+            .gap(px(theme::GAP))
             .child(
                 div()
                     .text_2xl()
@@ -419,18 +419,14 @@ impl Render for RecordScreen {
             )
             // Read-only summary of the shared Settings screen.
             .child(
-                div()
-                    .w(px(480.))
+                theme::panel()
+                    .w(px(520.))
                     .flex()
                     .flex_col()
-                    .gap(px(4.))
-                    .p(px(12.))
-                    .rounded(px(8.))
-                    .bg(rgb(0x1e1e2e))
-                    .border_1()
-                    .border_color(rgb(0x45475a))
+                    .gap(px(6.))
+                    .p(px(16.))
                     .text_sm()
-                    .text_color(rgb(0xbac2de))
+                    .text_color(rgb(theme::SECONDARY_TEXT))
                     .child(format!("Model: {}", active_settings.model.label()))
                     .child(format!("Language: {}", active_settings.language.label()))
                     .child(format!("Mic: {selected_name}"))
@@ -438,72 +434,95 @@ impl Render for RecordScreen {
                     .child(
                         div()
                             .text_xs()
-                            .text_color(rgb(0x89b4fa))
+                            .text_color(rgb(theme::SECONDARY_TEXT))
                             .child("Change these in the Settings tab."),
                     ),
             )
             .child(
-                div()
-                    .w(px(480.))
+                theme::panel()
+                    .w(px(520.))
                     .flex()
                     .flex_col()
-                    .gap(px(10.))
+                    .items_center()
+                    .gap(px(14.))
+                    .p(px(20.))
                     .child(
                         div()
                             .text_3xl()
-                            .font_family("Consolas")
+                            .text_size(px(52.))
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .font_family(theme::MONO_FONT)
+                            .text_color(rgb(theme::TEXT))
                             .child(format_time(self.elapsed)),
                     )
-                    .child(div().text_sm().text_color(rgb(0x9399b2)).child("Input level"))
                     .child(
                         div()
-                            .w(px(METER_WIDTH))
-                            .h(px(14.))
-                            .rounded(px(7.))
-                            .bg(rgb(0x313244))
+                            .w(px(meter_width))
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.))
                             .child(
                                 div()
-                                    .w(px(meter_fill))
-                                    .h_full()
+                                    .text_sm()
+                                    .text_color(rgb(theme::SECONDARY_TEXT))
+                                    .child("Input level"),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
+                                    .h(px(14.))
                                     .rounded(px(7.))
-                                    .bg(if recording {
-                                        rgb(0xa6e3a1)
-                                    } else {
-                                        rgb(0x585b70)
-                                    }),
+                                    .bg(rgb(theme::TRACK))
+                                    .child(
+                                        div()
+                                            .w(px(meter_fill))
+                                            .h_full()
+                                            .rounded(px(7.))
+                                            .bg(rgb(theme::PRIMARY)),
+                                    ),
                             ),
                     ),
             )
             .child(
-                Button::new("record-toggle")
-                    .primary()
-                    .label(if recording { "Stop" } else { "Start" })
-                    .on_click(cx.listener(|view, _, _, cx| {
-                        view.toggle();
-                        cx.notify();
-                    })),
+                if recording {
+                    Button::new("record-toggle")
+                        .danger()
+                        .label("Stop")
+                        .rounded(px(theme::RADIUS_SM))
+                        .h(px(40.))
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            view.toggle();
+                            cx.notify();
+                        }))
+                } else {
+                    Button::new("record-toggle")
+                        .primary()
+                        .label("Start")
+                        .rounded(px(theme::RADIUS_SM))
+                        .h(px(40.))
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            view.toggle();
+                            cx.notify();
+                        }))
+                },
             )
             .child(
                 div()
-                    .w(px(480.))
+                    .w(px(520.))
                     .text_sm()
-                    .text_color(rgb(0xbac2de))
+                    .text_color(rgb(theme::SECONDARY_TEXT))
                     .child(div().child(self.status.clone())),
             )
             .child(
-                div()
-                    .w(px(480.))
-                    .min_h(px(80.))
-                    .p(px(12.))
-                    .rounded(px(8.))
-                    .bg(rgb(0x1e1e2e))
-                    .border_1()
-                    .border_color(rgb(0x45475a))
+                theme::panel()
+                    .w(px(520.))
+                    .min_h(px(100.))
+                    .p(px(16.))
                     .text_sm()
                     .text_color(if self.transcript.is_empty() {
-                        rgb(0x6c7086)
+                        rgb(theme::DISABLED_TEXT)
                     } else {
-                        rgb(0xcdd6f4)
+                        rgb(theme::TEXT)
                     })
                     .child(if self.transcribing {
                         "Transcribing…".to_string()
@@ -652,10 +671,10 @@ impl Render for SettingsScreen {
             .flex()
             .flex_col()
             .items_center()
-            .gap(px(12.))
-            .p(px(20.))
-            .bg(rgb(0x181825))
-            .text_color(rgb(0xcdd6f4))
+            .gap(px(theme::GAP))
+            .p(px(theme::PAD))
+            .bg(rgb(theme::BACKGROUND))
+            .text_color(rgb(theme::TEXT))
             .overflow_y_scrollbar()
             .child(
                 div()
@@ -668,17 +687,24 @@ impl Render for SettingsScreen {
                 div()
                     .w(px(640.))
                     .text_sm()
-                    .text_color(rgb(0x9399b2))
+                    .text_color(rgb(theme::SECONDARY_TEXT))
                     .child("Saved to settings.txt and applied on restart."),
             )
             // Speech model
             .child(
-                div()
+                theme::panel()
                     .w(px(640.))
                     .flex()
                     .flex_col()
-                    .gap(px(6.))
-                    .child(div().text_sm().text_color(rgb(0x9399b2)).child("Speech model"))
+                    .gap(px(8.))
+                    .p(px(16.))
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(rgb(theme::SECONDARY_TEXT))
+                            .child("Speech model"),
+                    )
                     .children(SpeechModel::ALL.iter().copied().enumerate().map(|(index, model)| {
                         let enabled = model.supports(self.settings.language)
                             && (model != SpeechModel::WhisperSmall
@@ -695,21 +721,8 @@ impl Render for SettingsScreen {
                         } else {
                             format!("{} (not for {})", model.label(), self.settings.language.label())
                         };
-                        div()
+                        theme::option(enabled, active)
                             .id(("settings-model", index))
-                            .px(px(12.))
-                            .py(px(8.))
-                            .rounded(px(8.))
-                            .bg(if active { rgb(0x313244) } else { rgb(0x1e1e2e) })
-                            .border_1()
-                            .border_color(if active { rgb(0x89b4fa) } else { rgb(0x45475a) })
-                            .text_color(if !enabled {
-                                rgb(0x585b70)
-                            } else if active {
-                                rgb(0xcdd6f4)
-                            } else {
-                                rgb(0x9399b2)
-                            })
                             .on_click(cx.listener(move |view, _, _, cx| {
                                 view.set_model(model, cx);
                             }))
@@ -719,35 +732,30 @@ impl Render for SettingsScreen {
                         this.child(
                             div()
                                 .text_xs()
-                                .text_color(rgb(0x9399b2))
+                                .text_color(rgb(theme::SECONDARY_TEXT))
                                 .child(settings::whisper_unavailable_message(self.settings.language)),
                         )
                     }),
             )
             // Class language
             .child(
-                div()
+                theme::panel()
                     .w(px(640.))
                     .flex()
                     .flex_col()
-                    .gap(px(6.))
+                    .gap(px(8.))
+                    .p(px(16.))
                     .child(
                         div()
                             .text_sm()
-                            .text_color(rgb(0x9399b2))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(rgb(theme::SECONDARY_TEXT))
                             .child("Class language"),
                     )
                     .children(transcribe::LanguageMode::ALL.iter().copied().enumerate().map(|(index, language)| {
                         let active = self.settings.language == language;
-                        div()
+                        theme::option(true, active)
                             .id(("settings-language", index))
-                            .px(px(12.))
-                            .py(px(8.))
-                            .rounded(px(8.))
-                            .bg(if active { rgb(0x313244) } else { rgb(0x1e1e2e) })
-                            .border_1()
-                            .border_color(if active { rgb(0x89b4fa) } else { rgb(0x45475a) })
-                            .text_color(if active { rgb(0xcdd6f4) } else { rgb(0x9399b2) })
                             .on_click(cx.listener(move |view, _, _, cx| {
                                 view.set_language(language, cx);
                             }))
@@ -756,36 +764,29 @@ impl Render for SettingsScreen {
             )
             // Microphone
             .child(
-                div()
+                theme::panel()
                     .w(px(640.))
                     .flex()
                     .flex_col()
-                    .gap(px(6.))
-                    .child(div().text_sm().text_color(rgb(0x9399b2)).child("Microphone"))
+                    .gap(px(8.))
+                    .p(px(16.))
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(rgb(theme::SECONDARY_TEXT))
+                            .child("Microphone"),
+                    )
                     .child(
                         div()
                             .flex()
                             .flex_col()
-                            .gap(px(4.))
-                            .max_h(px(120.))
+                            .gap(px(6.))
+                            .max_h(px(140.))
                             .overflow_y_scrollbar()
                             .child(
-                                div()
+                                theme::option(true, self.settings.microphone.is_none())
                                     .id("settings-mic-default")
-                                    .px(px(12.))
-                                    .py(px(6.))
-                                    .rounded(px(8.))
-                                    .bg(if self.settings.microphone.is_none() {
-                                        rgb(0x313244)
-                                    } else {
-                                        rgb(0x1e1e2e)
-                                    })
-                                    .border_1()
-                                    .border_color(if self.settings.microphone.is_none() {
-                                        rgb(0x89b4fa)
-                                    } else {
-                                        rgb(0x45475a)
-                                    })
                                     .on_click(cx.listener(|view, _, _, cx| {
                                         view.set_microphone(None, cx);
                                     }))
@@ -793,23 +794,8 @@ impl Render for SettingsScreen {
                             )
                             .children(self.devices.iter().enumerate().map(|(index, name)| {
                                 let active = self.settings.microphone.as_deref() == Some(name.as_str());
-                                div()
+                                theme::option(true, active)
                                     .id(("settings-mic", index))
-                                    .px(px(12.))
-                                    .py(px(6.))
-                                    .rounded(px(8.))
-                                    .bg(if active { rgb(0x313244) } else { rgb(0x1e1e2e) })
-                                    .border_1()
-                                    .border_color(if active {
-                                        rgb(0x89b4fa)
-                                    } else {
-                                        rgb(0x45475a)
-                                    })
-                                    .text_color(if active {
-                                        rgb(0xcdd6f4)
-                                    } else {
-                                        rgb(0x9399b2)
-                                    })
                                     .on_click(cx.listener(move |view, _, _, cx| {
                                         if let Some(name) = view.devices.get(index).cloned() {
                                             view.set_microphone(Some(name), cx);
@@ -820,10 +806,9 @@ impl Render for SettingsScreen {
                             .when(self.devices.is_empty(), |this| {
                                 this.child(
                                     div()
-                                        .px(px(12.))
-                                        .py(px(6.))
+                                        .p(px(12.))
                                         .text_sm()
-                                        .text_color(rgb(0x9399b2))
+                                        .text_color(rgb(theme::DISABLED_TEXT))
                                         .child("No microphones detected"),
                                 )
                             }),
@@ -833,7 +818,7 @@ impl Render for SettingsScreen {
                             div()
                                 .id("settings-refresh-devices")
                                 .text_sm()
-                                .text_color(rgb(0x89b4fa))
+                                .text_color(rgb(theme::PRIMARY))
                                 .on_click(cx.listener(|view, _, _, cx| {
                                     view.refresh_devices(cx);
                                 }))
@@ -843,15 +828,17 @@ impl Render for SettingsScreen {
             )
             // Notes folder
             .child(
-                div()
+                theme::panel()
                     .w(px(640.))
                     .flex()
                     .flex_col()
-                    .gap(px(6.))
+                    .gap(px(8.))
+                    .p(px(16.))
                     .child(
                         div()
                             .text_sm()
-                            .text_color(rgb(0x9399b2))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(rgb(theme::SECONDARY_TEXT))
                             .child("Folder where notes are saved"),
                     )
                     .child(Input::new(&self.notes_input))
@@ -863,6 +850,7 @@ impl Render for SettingsScreen {
                                 Button::new("settings-apply-folder")
                                     .primary()
                                     .label("Apply folder")
+                                    .rounded(px(theme::RADIUS_SM))
                                     .on_click(cx.listener(|view, _, window, cx| {
                                         view.apply_notes_dir(window, cx);
                                     })),
@@ -870,6 +858,7 @@ impl Render for SettingsScreen {
                             .child(
                                 Button::new("settings-default-folder")
                                     .label("Use default")
+                                    .rounded(px(theme::RADIUS_SM))
                                     .on_click(cx.listener(|view, _, window, cx| {
                                         view.use_default_notes_dir(window, cx);
                                     })),
@@ -880,7 +869,7 @@ impl Render for SettingsScreen {
                 div()
                     .w(px(640.))
                     .text_sm()
-                    .text_color(rgb(0xbac2de))
+                    .text_color(rgb(theme::SECONDARY_TEXT))
                     .child(self.status.clone()),
             )
     }
@@ -952,34 +941,34 @@ impl Render for AppShell {
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(0x181825))
-            .text_color(rgb(0xcdd6f4))
+            .bg(rgb(theme::BACKGROUND))
+            .text_color(rgb(theme::TEXT))
             // Navigation bar
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .px(px(16.))
-                    .py(px(10.))
-                    .bg(rgb(0x11111b))
+                    .px(px(theme::PAD))
+                    .py(px(12.))
+                    .bg(rgb(theme::PANEL))
                     .border_b_1()
-                    .border_color(rgb(0x313244))
+                    .border_color(rgb(theme::BORDER))
                     .child(
                         div()
                             .id("tab-record")
                             .px(px(16.))
-                            .py(px(6.))
-                            .rounded(px(8.))
+                            .py(px(8.))
+                            .rounded(px(theme::RADIUS_SM))
                             .bg(if active == Tab::Record {
-                                rgb(0x313244)
+                                rgb(theme::PRIMARY)
                             } else {
-                                rgb(0x11111b)
+                                rgb(theme::PANEL)
                             })
                             .text_color(if active == Tab::Record {
-                                rgb(0xcdd6f4)
+                                rgb(theme::WHITE)
                             } else {
-                                rgb(0x9399b2)
+                                rgb(theme::SECONDARY_TEXT)
                             })
                             .on_click(cx.listener(|view, _, window, cx| {
                                 view.switch_to(Tab::Record, window, cx);
@@ -990,17 +979,17 @@ impl Render for AppShell {
                         div()
                             .id("tab-notes")
                             .px(px(16.))
-                            .py(px(6.))
-                            .rounded(px(8.))
+                            .py(px(8.))
+                            .rounded(px(theme::RADIUS_SM))
                             .bg(if active == Tab::Notes {
-                                rgb(0x313244)
+                                rgb(theme::PRIMARY)
                             } else {
-                                rgb(0x11111b)
+                                rgb(theme::PANEL)
                             })
                             .text_color(if active == Tab::Notes {
-                                rgb(0xcdd6f4)
+                                rgb(theme::WHITE)
                             } else {
-                                rgb(0x9399b2)
+                                rgb(theme::SECONDARY_TEXT)
                             })
                             .on_click(cx.listener(|view, _, window, cx| {
                                 view.switch_to(Tab::Notes, window, cx);
@@ -1011,17 +1000,17 @@ impl Render for AppShell {
                         div()
                             .id("tab-settings")
                             .px(px(16.))
-                            .py(px(6.))
-                            .rounded(px(8.))
+                            .py(px(8.))
+                            .rounded(px(theme::RADIUS_SM))
                             .bg(if active == Tab::Settings {
-                                rgb(0x313244)
+                                rgb(theme::PRIMARY)
                             } else {
-                                rgb(0x11111b)
+                                rgb(theme::PANEL)
                             })
                             .text_color(if active == Tab::Settings {
-                                rgb(0xcdd6f4)
+                                rgb(theme::WHITE)
                             } else {
-                                rgb(0x9399b2)
+                                rgb(theme::SECONDARY_TEXT)
                             })
                             .on_click(cx.listener(|view, _, window, cx| {
                                 view.switch_to(Tab::Settings, window, cx);
@@ -1047,6 +1036,7 @@ fn main() {
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            theme::configure(cx);
             gpui_kit::open_window(
                 WindowOptions {
                     titlebar: Some(TitlebarOptions {
