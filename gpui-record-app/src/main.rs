@@ -558,21 +558,31 @@ impl SettingsScreen {
     }
 
     fn set_model(&mut self, model: SpeechModel, cx: &mut Context<Self>) {
-        let previous_language = self.settings.language;
-        self.settings.model = model;
-        self.settings.normalize();
-        let mut message = format!("Speech model: {}.", model.label());
-        if previous_language != self.settings.language {
-            message.push_str(" English classes require Whisper, so language was set to English.");
+        let roots = settings::default_model_roots();
+        if let Err(message) =
+            settings::validate_model_selection(&roots, model, self.settings.language)
+        {
+            self.status = message;
+            cx.notify();
+            return;
         }
-        self.persist(message);
+        self.settings.model = model;
+        self.persist(format!("Speech model: {}.", model.label()));
         cx.notify();
     }
 
     fn set_language(&mut self, language: transcribe::LanguageMode, cx: &mut Context<Self>) {
+        let mut candidate = self.settings.clone();
+        candidate.language = language;
+        candidate.normalize();
+        let roots = settings::default_model_roots();
+        if let Err(message) = settings::validate_model_selection(&roots, candidate.model, candidate.language) {
+            self.status = message;
+            cx.notify();
+            return;
+        }
         let previous_model = self.settings.model;
-        self.settings.language = language;
-        self.settings.normalize();
+        self.settings = candidate;
         let mut message = format!("Class language: {}.", language.label());
         if previous_model != self.settings.model {
             message.push_str(" Switched to Whisper small for this language.");
@@ -670,7 +680,17 @@ impl Render for SettingsScreen {
                     .gap(px(6.))
                     .child(div().text_sm().text_color(rgb(0x9399b2)).child("Speech model"))
                     .children(SpeechModel::ALL.iter().copied().enumerate().map(|(index, model)| {
-                        let active = self.settings.model == model;
+                        let enabled = model.supports(self.settings.language)
+                            && (model != SpeechModel::WhisperSmall
+                                || settings::whisper_selectable_for_language(self.settings.language));
+                        let active = self.settings.model == model && enabled;
+                        let label = if enabled {
+                            model.label().to_string()
+                        } else if model == SpeechModel::WhisperSmall {
+                            format!("{} (no model file for {})", model.label(), self.settings.language.label())
+                        } else {
+                            format!("{} (not for {})", model.label(), self.settings.language.label())
+                        };
                         div()
                             .id(("settings-model", index))
                             .px(px(12.))
@@ -679,12 +699,26 @@ impl Render for SettingsScreen {
                             .bg(if active { rgb(0x313244) } else { rgb(0x1e1e2e) })
                             .border_1()
                             .border_color(if active { rgb(0x89b4fa) } else { rgb(0x45475a) })
-                            .text_color(if active { rgb(0xcdd6f4) } else { rgb(0x9399b2) })
+                            .text_color(if !enabled {
+                                rgb(0x585b70)
+                            } else if active {
+                                rgb(0xcdd6f4)
+                            } else {
+                                rgb(0x9399b2)
+                            })
                             .on_click(cx.listener(move |view, _, _, cx| {
                                 view.set_model(model, cx);
                             }))
-                            .child(model.label())
-                    })),
+                            .child(label)
+                    }))
+                    .when(!settings::whisper_selectable_for_language(self.settings.language), |this| {
+                        this.child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(0x9399b2))
+                                .child(settings::whisper_unavailable_message(self.settings.language)),
+                        )
+                    }),
             )
             // Class language
             .child(

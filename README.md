@@ -72,12 +72,22 @@ the same `shisheer` weights in Hugging Face transformers decode the whole clip w
 The **Settings** tab stores choices in `settings.txt` (next to the app working directory) so they
 survive restart. The Record screen shows the active settings read from that file.
 
-- **Speech model** — `IndicConformer fp32 (AI4Bharat)`, `IndicConformer int8 (AI4Bharat)`, or
+- **Speech model** - `IndicConformer fp32 (AI4Bharat)`, `IndicConformer int8 (AI4Bharat)`, or
   `Whisper small`. This changes which model file/engine is loaded for transcription.
-- **Class language** — `Malayalam`, `Malayalam + English`, or `English`. This changes the
+  Models that do not support the chosen language (or have no compatible model file on disk) are
+  shown dimmed and cannot be selected.
+- **Class language** - `Malayalam`, `Malayalam + English`, or `English`. This changes the
   transcription language/behavior (Whisper gets `ml`, auto-detect, or `en`; IndicConformer is used
-  for Malayalam/mixed). Choosing `English` automatically switches the model to Whisper small because
-  IndicConformer is Malayalam-only.
+  for Malayalam/mixed). Choosing `English` switches the model to Whisper small because IndicConformer
+  is Malayalam-only (provided a Whisper model file for English is installed).
+
+**Whisper small language compatibility:** `ggml-small.en.bin` is **English-only** and is never used
+for Malayalam or Malayalam + English classes. `Whisper small` is only selectable for **Malayalam** or
+**Malayalam + English** when the multilingual **`ggml-small.bin`** is present in `models/whisper/`.
+With only `ggml-small.en.bin` installed, Whisper small is selectable only when the class language is
+**English** (for Malayalam/mixed, use IndicConformer or download `ggml-small.bin`). Transcription also
+enforces this at runtime, so even a hand-edited `settings.txt` cannot run an `.en` model on non-English
+audio.
 - **Microphone** — pick a specific input device or `System default`. The chosen device is used when
   recording starts.
 - **Notes folder** — folder where new `.wav`/`.txt` files are saved. The Notes screen reads from the
@@ -116,23 +126,30 @@ The Record app uses the **AI4Bharat IndicConformer (Malayalam) ONNX** model (MIT
 
 3. `fbanks_nemo80.bin` is the 80-bin mel filterbank matrix used by the feature extractor (small, committed in `gpui-record-app/`). It must match the NeMo/IndicConformer frontend; the app loads it from the working directory / app folder.
 
-### Whisper small (English)
+### Whisper small (English, or multilingual `ggml-small.bin`)
 
-The **English** mode uses **Whisper small** via `whisper-rs` (whisper.cpp), offline, with language forced to `en`.
+When **Whisper small** is selected, the app runs it via `whisper-rs` (whisper.cpp) offline with language
+`en` (English), `ml` (Malayalam), or auto-detect (Malayalam + English).
+
+Model file requirements (enforced in Settings and during transcription):
+- **English** class language: `ggml-small.en.bin` (preferred) or multilingual `ggml-small.bin`.
+- **Malayalam / Malayalam + English** class language: multilingual **`ggml-small.bin` only**.
+  `ggml-small.en.bin` is English-only and is never selected for these languages.
 
 1. Create the model folder (git-ignored):
    - `gpui-record-app\models\whisper\`
 
-2. Download the GGML Whisper small English model (`ggml-small.en.bin`) into that folder. Official source (whisper.cpp / ggerganov):
-   - https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.en.bin
+2. Download the GGML Whisper model(s) you need into that folder from whisper.cpp / ggerganov:
+   - English-only: https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.en.bin
+   - Multilingual (all languages): https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin
 
    Example (PowerShell, from `gpui-record-app`):
    ```powershell
    mkdir models\whisper -Force
    Invoke-WebRequest "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.en.bin" -OutFile models\whisper\ggml-small.en.bin
+   # Required to use Whisper small for Malayalam or Malayalam + English:
+   Invoke-WebRequest "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin" -OutFile models\whisper\ggml-small.bin
    ```
-
-   (You can also place `ggml-small.bin` in the same folder; the app will use it if `ggml-small.en.bin` is not present.)
 
 3. Building `whisper-rs` needs the CMake, Git, and `libclang==18.1.1` prerequisites listed under [Prerequisites on a fresh Windows machine](#prerequisites-on-a-fresh-windows-machine).
 
@@ -144,8 +161,8 @@ Use the **Notes** tab in the top bar to manage past recordings (newest first):
 - **Save** (also done automatically when switching recordings or tabs) writes edits back to the
   `.txt` file next to the WAV, so notes persist after restarting the app.
 - **Copy** puts the current transcript on the clipboard.
-- **Export .txt** / **Export .md** write a copy into `recordings/exports/` (the `.md` file includes
-  a `# <recording>` heading).
+- **Export .txt** / **Export .md** write a copy into `<notes folder>/exports/` (default
+  `recordings/exports/`; the `.md` file includes a `# <recording>` heading).
 
 Notes:
 - The app converts recordings to **16 kHz mono** before transcription.
