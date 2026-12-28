@@ -9,10 +9,9 @@ use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use crate::SAVE_DIR;
+use crate::settings::AppSettings;
 
 const PREVIEW_CHARS: usize = 140;
-const EXPORT_DIR: &str = "recordings/exports";
 
 struct NoteEntry {
     stem: String,
@@ -62,61 +61,32 @@ impl NotesScreen {
         }
     }
 
-    /// Re-scan the recordings folder so new transcripts appear after recording.
+    /// Re-scan the saved notes folder so new transcripts appear after recording.
     pub fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.save_current(cx, false);
         let keep_stem = self
             .selected
             .and_then(|index| self.entries.get(index))
             .map(|e| e.stem.clone());
-
-        let mut entries = Vec::new();
-        if let Ok(dir) = fs::read_dir(SAVE_DIR) {
-            for item in dir.flatten() {
-                let path = item.path();
-                if path.extension().and_then(|e| e.to_str()) != Some("wav") {
-                    continue;
-                }
-                let Some(stem) = path
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .map(str::to_string)
-                else {
-                    continue;
-                };
-                let txt_path = path.with_extension("txt");
-                let text = fs::read_to_string(&txt_path).unwrap_or_default();
-                let stamp = stem
-                    .strip_prefix("recording-")
-                    .and_then(|s| s.parse::<u64>().ok());
-                let label = match stamp {
-                    Some(secs) => format!("{stem}  ·  {}", format_age(secs)),
-                    None => stem.clone(),
-                };
-                entries.push(NoteEntry {
-                    stem,
-                    txt_path,
-                    label,
-                    preview: make_preview(&text),
-                });
-            }
-        }
-        // Recording names end in a Unix timestamp, so descending order is newest first.
-        entries.sort_by(|a, b| b.stem.cmp(&a.stem));
-        self.entries = entries;
+        let notes_dir = AppSettings::load().notes_dir;
+        self.entries = list_notes(&notes_dir);
         self.selected = keep_stem
             .and_then(|stem| self.entries.iter().position(|e| e.stem == stem));
 
         if let Some(index) = self.selected {
             self.load_editor(index, window, cx);
-            self.status = format!("{} recording(s)", self.entries.len());
+            self.status = format!("{} recording(s) in {}", self.entries.len(), notes_dir.display());
         } else {
             self.editor
                 .update(cx, |editor, cx| editor.set_value("", window, cx));
             self.status = if self.entries.is_empty() {
-                "No recordings yet. Record a lecture first.".to_string()
+                format!("No recordings yet in {}. Record a lecture first.", notes_dir.display())
             } else {
-                format!("{} recording(s) — select one to read or edit", self.entries.len())
+                format!(
+                    "{} recording(s) in {} — select one to read or edit",
+                    self.entries.len(),
+                    notes_dir.display()
+                )
             };
         }
     }
@@ -163,7 +133,10 @@ impl NotesScreen {
         } else {
             text
         };
-        let path = Path::new(EXPORT_DIR).join(format!("{stem}.{ext}"));
+        let path = AppSettings::load()
+            .notes_dir
+            .join("exports")
+            .join(format!("{stem}.{ext}"));
         match write_text_file(&path, &content) {
             Ok(()) => self.status = format!("Exported {}", path.display()),
             Err(err) => self.status = format!("Could not export: {err}"),
@@ -203,7 +176,10 @@ impl Render for NotesScreen {
                         div()
                             .text_sm()
                             .text_color(rgb(0x9399b2))
-                            .child(format!("{count} recording(s)")),
+                            .child(format!(
+                                "{count} recording(s) in {}",
+                                AppSettings::load().notes_dir.display()
+                            )),
                     ),
             )
             // Actions
@@ -371,6 +347,44 @@ impl Render for NotesScreen {
     }
 }
 
+/// List WAV recordings (and their matching `.txt` transcripts) in `dir`, newest first.
+fn list_notes(dir: &Path) -> Vec<NoteEntry> {
+    let mut entries = Vec::new();
+    if let Ok(read_dir) = fs::read_dir(dir) {
+        for item in read_dir.flatten() {
+            let path = item.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("wav") {
+                continue;
+            }
+            let Some(stem) = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .map(str::to_string)
+            else {
+                continue;
+            };
+            let txt_path = path.with_extension("txt");
+            let text = fs::read_to_string(&txt_path).unwrap_or_default();
+            let stamp = stem
+                .strip_prefix("recording-")
+                .and_then(|s| s.parse::<u64>().ok());
+            let label = match stamp {
+                Some(secs) => format!("{stem}  ·  {}", format_age(secs)),
+                None => stem.clone(),
+            };
+            entries.push(NoteEntry {
+                stem,
+                txt_path,
+                label,
+                preview: make_preview(&text),
+            });
+        }
+    }
+    // Recording names end in a Unix timestamp, so descending order is newest first.
+    entries.sort_by(|a, b| b.stem.cmp(&a.stem));
+    entries
+}
+
 fn write_text_file(path: &Path, text: &str) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
@@ -443,6 +457,30 @@ mod tests {
         let md = dir.join("exports").join(format!("{stem}.md"));
         write_text_file(&md, &format!("# {stem}\n\nhello")).unwrap();
         assert_eq!(fs::read_to_string(&md).unwrap(), "# recording-123\n\nhello");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[::core::prelude::v1::test]
+    fn list_notes_reads_only_the_configured_folder_newest_first() {
+        let dir = std::env::temp_dir().join("lecture-notes-list-notes-test");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        write_text_file(&dir.join("recording-100.wav"), "audio").unwrap();
+        write_text_file(&dir.join("recording-100.txt"), "first note").unwrap();
+        write_text_file(&dir.join("recording-200.wav"), "audio").unwrap();
+        write_text_file(&dir.join("recording-200.txt"), "second note").unwrap();
+        write_text_file(&dir.join("unrelated.txt"), "not a recording").unwrap();
+
+        let found = list_notes(&dir);
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0].stem, "recording-200");
+        assert_eq!(found[0].preview, "second note");
+        assert_eq!(found[0].txt_path, dir.join("recording-200.txt"));
+        assert_eq!(found[1].stem, "recording-100");
+        assert_eq!(found[1].preview, "first note");
+
+        let empty = dir.join("empty");
+        assert!(list_notes(&empty).is_empty());
         let _ = fs::remove_dir_all(&dir);
     }
 }

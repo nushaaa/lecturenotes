@@ -1,11 +1,11 @@
-# lecture-notes
+﻿# lecture-notes
 
-Work in progress. This is a personal learning space for Rust and GUI experiments — nothing here is polished or finished yet.
+Work in progress. This is a personal learning space for Rust and GUI experiments â€” nothing here is polished or finished yet.
 
 ## What's in here
 
-- `gpui-button-app` — a tiny Rust app built with `gpui-kit`. It opens a window with a single "Click me" button and prints `Button clicked!` to the console each time you click it.
-- `gpui-record-app` — offline lecture recorder and notes app (Record + Notes tabs). Records the microphone to a local WAV, transcribes it in the background, and lets you read, edit, copy, and export saved transcripts.
+- `gpui-button-app` â€” a tiny Rust app built with `gpui-kit`. It opens a window with a single "Click me" button and prints `Button clicked!` to the console each time you click it.
+- `gpui-record-app` â€” offline lecture recorder and notes app (Record + Notes tabs). Records the microphone to a local WAV, transcribes it in the background, and lets you read, edit, copy, and export saved transcripts.
 
 ## Building and running
 
@@ -15,15 +15,15 @@ Work in progress. This is a personal learning space for Rust and GUI experiments
    ```powershell
    rustup default stable-x86_64-pc-windows-msvc
    ```
-2. **CMake** — needed by `whisper-rs` (whisper.cpp):
+2. **CMake** â€” needed by `whisper-rs` (whisper.cpp):
    ```powershell
    winget install Kitware.CMake
    ```
-3. **Git on `PATH`** — whisper.cpp's build script invokes `git`. Install Git for Windows (or ensure `C:\Program Files\Git\cmd` is in your `PATH`) and open a **new** PowerShell window so the change takes effect:
+3. **Git on `PATH`** â€” whisper.cpp's build script invokes `git`. Install Git for Windows (or ensure `C:\Program Files\Git\cmd` is in your `PATH`) and open a **new** PowerShell window so the change takes effect:
    ```powershell
    winget install Git.Git
    ```
-4. **Python with `libclang==18.1.1`** — `bindgen` (used by `whisper-rs`) needs `libclang.dll`:
+4. **Python with `libclang==18.1.1`** â€” `bindgen` (used by `whisper-rs`) needs `libclang.dll`:
    ```powershell
    winget install Python.Python.3.13
    python -m pip install libclang==18.1.1
@@ -57,9 +57,9 @@ no audio is committed here).
 
 | Model | Licence | Size | Result | Limitations |
 | --- | --- | --- | --- | --- |
-| Whisper small (`ggml-small.bin`, plain) | Apache-2.0 weights / MIT code | 487.60 MB | Good on English (~7.6 s); weak on Malayalam and mixed (~7–9 s) | Hallucinates English words on Malayalam; gets the code-mixed negation wrong |
+| Whisper small (`ggml-small.bin`, plain) | Apache-2.0 weights / MIT code | 487.60 MB | Good on English (~7.6 s); weak on Malayalam and mixed (~7â€“9 s) | Hallucinates English words on Malayalam; gets the code-mixed negation wrong |
 | `shisheer/whisper-small-malayalam` (GGML f16) | Apache-2.0 | 487.60 MB | Fine on English with `-l en` (~5 s) | In whisper.cpp stops after ~22 tokens on Malayalam/mixed; without `-l en` transliterates English into Malayalam script |
-| `vrclc-Whisper-medium-Malayalam` fine-tunes (`acft`, `afct-v2`, GGML q8_0) | Apache-2.0 | 823.37 MB | Complete English (~13–14 s) | Same ~22-token cut-off on Malayalam/mixed in whisper.cpp; larger and slower |
+| `vrclc-Whisper-medium-Malayalam` fine-tunes (`acft`, `afct-v2`, GGML q8_0) | Apache-2.0 | 823.37 MB | Complete English (~13â€“14 s) | Same ~22-token cut-off on Malayalam/mixed in whisper.cpp; larger and slower |
 | **AI4Bharat IndicConformer ML** (`OpenVoiceOS-Model-Exports/ai4bharat-indicconformer-ml-onnx`, fp32 ONNX via `ort`) | MIT | 482.07 MB (int8: 137.68 MB) | Full, accurate Malayalam and mixed content (~1.3 s CPU); no cut-off | **Malayalam-only**: writes English in Malayalam script; non-streaming; no punctuation |
 
 Other candidates (`sajilck/whisper-small-malayalam`, `vrclc/Whisper-medium-Malayalam` original weights)
@@ -67,17 +67,26 @@ are Apache-2.0 but gated on Hugging Face, so they could not be downloaded withou
 The early cut-off of the Malayalam Whisper fine-tunes comes from the whisper.cpp GGML decoding path:
 the same `shisheer` weights in Hugging Face transformers decode the whole clip without an early EOS.
 
-### Class language (Record screen)
+## Settings
 
-The Record screen has a **Class language** dropdown with three modes (remembered after restart in `recordings/settings.txt`):
+The **Settings** tab stores choices in `settings.txt` (next to the app working directory) so they
+survive restart. The Record screen shows the active settings read from that file.
 
-- **Malayalam** — AI4Bharat IndicConformer (fp32 ONNX via `ort`)
-- **Malayalam + English** — AI4Bharat IndicConformer (fp32 ONNX via `ort`)
-- **English** — Whisper small through `whisper-rs`, with the language explicitly set to `en`
+- **Speech model** — `IndicConformer fp32 (AI4Bharat)`, `IndicConformer int8 (AI4Bharat)`, or
+  `Whisper small`. This changes which model file/engine is loaded for transcription.
+- **Class language** — `Malayalam`, `Malayalam + English`, or `English`. This changes the
+  transcription language/behavior (Whisper gets `ml`, auto-detect, or `en`; IndicConformer is used
+  for Malayalam/mixed). Choosing `English` automatically switches the model to Whisper small because
+  IndicConformer is Malayalam-only.
+- **Microphone** — pick a specific input device or `System default`. The chosen device is used when
+  recording starts.
+- **Notes folder** — folder where new `.wav`/`.txt` files are saved. The Notes screen reads from the
+  same folder, and exports go to `<notes folder>/exports/`.
 
-Reason: Whisper small did well on English, while IndicConformer handles Malayalam and mixed speech
-accurately but is a Malayalam-only model: **in `Malayalam + English` mode, English words appear
-transliterated in Malayalam script** (not Latin script), and output has no punctuation.
+Reason for the model/language split: Whisper small did well on English, while IndicConformer handles
+Malayalam and mixed speech accurately but is Malayalam-only. In `Malayalam + English` mode with
+IndicConformer, English words appear transliterated in Malayalam script (not Latin script), and
+output has no punctuation.
 
 ## Model setup
 
@@ -141,8 +150,11 @@ Use the **Notes** tab in the top bar to manage past recordings (newest first):
 Notes:
 - The app converts recordings to **16 kHz mono** before transcription.
 - Transcription runs in a background thread (the window stays responsive) and the transcript is saved next to the WAV as a `.txt` file.
-- The selected class language is remembered in `recordings/settings.txt` (local, git-ignored).
+- Settings are remembered in `settings.txt` (local, git-ignored). Old `recordings/settings.txt` language values are migrated automatically.
 
 ## License
 
 MIT - see [LICENSE](LICENSE).
+
+
+

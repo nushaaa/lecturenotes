@@ -1,8 +1,11 @@
-﻿use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+﻿use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::Instant;
 
 use ort::{inputs, session::Session, value::Value};
+
+use crate::settings::{AppSettings, TranscriptionPlan, transcription_plan};
 
 const N_FFT: usize = 512;
 const WIN_LENGTH: usize = 400;
@@ -47,48 +50,13 @@ impl LanguageMode {
     pub fn as_setting(self) -> &'static str {
         self.label()
     }
-}
 
-const SETTINGS_FILE: &str = "recordings/settings.txt";
-
-/// Load the remembered class language choice (defaults to Malayalam).
-pub fn load_language() -> LanguageMode {
-    std::fs::read_to_string(SETTINGS_FILE)
-        .ok()
-        .and_then(|content| {
-            content
-                .lines()
-                .find_map(|line| line.strip_prefix("language=").map(|v| v.trim().to_string()))
-        })
-        .map(|v| LanguageMode::from_setting(&v))
-        .unwrap_or(LanguageMode::Malayalam)
-}
-
-/// Persist the class language choice locally (git-ignored recordings folder).
-pub fn save_language(mode: LanguageMode) {
-    let _ = std::fs::create_dir_all("recordings");
-    let _ = std::fs::write(SETTINGS_FILE, format!("language={}\n", mode.as_setting()));
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn language_choice_roundtrips() {
-        let original = std::fs::read_to_string(SETTINGS_FILE).ok();
-        for mode in LanguageMode::ALL {
-            save_language(mode);
-            assert_eq!(load_language(), mode);
-            assert_eq!(LanguageMode::from_setting(mode.as_setting()), mode);
-        }
-        match original {
-            Some(content) => {
-                let _ = std::fs::write(SETTINGS_FILE, content);
-            }
-            None => {
-                let _ = std::fs::remove_file(SETTINGS_FILE);
-            }
+    /// Language code passed to Whisper (`None` = auto-detect for mixed classes).
+    pub fn whisper_language_code(self) -> Option<&'static str> {
+        match self {
+            LanguageMode::Malayalam => Some("ml"),
+            LanguageMode::MalayalamEnglish => None,
+            LanguageMode::English => Some("en"),
         }
     }
 }
@@ -318,33 +286,38 @@ fn load_fbanks(path: &Path) -> std::io::Result<Vec<f32>> {
     Ok(fbanks)
 }
 
-fn find_model_dir() -> PathBuf {
-    // Local models folder (git-ignored) next to the working dir / app.
-    PathBuf::from("models").join("indicconformer-ml-onnx")
-}
-
 struct Engine {
     session: Mutex<Session>,
     fbanks: Vec<f32>,
     vocab: Vec<String>,
 }
 
-static ENGINE: OnceLock<Result<Engine, String>> = OnceLock::new();
+/// One IndicConformer session per model file (fp32/int8), so switching models
+/// does not reload on every recording.
+static INDIC_ENGINES: LazyLock<Mutex<HashMap<PathBuf, Arc<Engine>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 
-fn engine() -> Result<&'static Engine, String> {
-    match ENGINE.get_or_init(|| Engine::new().map_err(|e| e.to_string())) {
-        Ok(e) => Ok(e),
-        Err(e) => Err(e.clone()),
+fn indic_engine(model_path: &Path) -> Result<Arc<Engine>, String> {
+    let mut cache = INDIC_ENGINES
+        .lock()
+        .map_err(|_| "indic engine cache lock poisoned".to_string())?;
+    if let Some(engine) = cache.get(model_path) {
+        return Ok(engine.clone());
     }
+    let engine = Arc::new(Engine::new(model_path).map_err(|e| -> String { e.to_string() })?);
+    cache.insert(model_path.to_path_buf(), engine.clone());
+    Ok(engine)
 }
 
 impl Engine {
-    fn new() -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
-        let model_dir = find_model_dir();
-        let model_path = model_dir.join("model.onnx");
+    fn new(model_path: &Path) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+        let model_dir = model_path
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("models/indicconformer-ml-onnx"));
         let vocab_path = model_dir.join("vocab.txt");
 
-        // fbanks is small and shipped with the app; look next to exe/cwd, then models dir.
+        // fbanks is small and shipped with the app; look next to exe/cwd, then model dir.
         let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf()));
         let mut fbanks_candidates: Vec<PathBuf> = vec![
             PathBuf::from("fbanks_nemo80.bin"),
@@ -381,10 +354,17 @@ impl Engine {
         let vocab = load_vocab(&vocab_path)?;
 
         // Initialize ORT environment once for the whole process, then load the model once.
-        let env = ort::init().with_name("indicconformer-rust").build()?;
-        let env = Box::leak(Box::new(env));
-        let session = Session::builder(env)?.commit_from_file(&model_path)?;
-        eprintln!("Loaded IndicConformer model");
+        static ORT_ENV: OnceLock<&'static ort::environment::Environment> = OnceLock::new();
+        let env = ORT_ENV.get_or_init(|| {
+            Box::leak(Box::new(
+                ort::init()
+                    .with_name("indicconformer-rust")
+                    .build()
+                    .expect("failed to initialize ORT"),
+            ))
+        });
+        let session = Session::builder(env)?.commit_from_file(model_path)?;
+        eprintln!("Loaded IndicConformer model from {}", model_path.display());
 
         Ok(Self {
             session: Mutex::new(session),
@@ -645,32 +625,28 @@ struct WhisperEngine {
 unsafe impl Send for WhisperEngine {}
 unsafe impl Sync for WhisperEngine {}
 
-static WHISPER: OnceLock<Result<WhisperEngine, String>> = OnceLock::new();
+/// One Whisper context per model file, so switching models/languages does not
+/// reload a 487 MB file on every recording.
+static WHISPER: LazyLock<Mutex<HashMap<PathBuf, Arc<WhisperEngine>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 
-fn whisper_engine() -> Result<&'static WhisperEngine, String> {
-    match WHISPER.get_or_init(|| WhisperEngine::new().map_err(|e| e.to_string())) {
-        Ok(e) => Ok(e),
-        Err(e) => Err(e.clone()),
+fn whisper_engine(model_path: &Path) -> Result<Arc<WhisperEngine>, String> {
+    let mut cache = WHISPER
+        .lock()
+        .map_err(|_| "whisper engine cache lock poisoned".to_string())?;
+    if let Some(engine) = cache.get(model_path) {
+        return Ok(engine.clone());
     }
-}
-
-fn find_whisper_model_path() -> Option<PathBuf> {
-    let candidates = [
-        PathBuf::from("models/whisper/ggml-small.en.bin"),
-        PathBuf::from("models/whisper/ggml-small.bin"),
-        PathBuf::from("models/ggml-small.en.bin"),
-        PathBuf::from("models/ggml-small.bin"),
-    ];
-    candidates.into_iter().find(|p| p.exists())
+    let engine = Arc::new(
+        WhisperEngine::new(model_path).map_err(|e| -> String { e.to_string() })?,
+    );
+    cache.insert(model_path.to_path_buf(), engine.clone());
+    Ok(engine)
 }
 
 impl WhisperEngine {
-    fn new() -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+    fn new(model_path: &Path) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         whisper_rs::install_logging_hooks();
-        let model_path = find_whisper_model_path().ok_or_else(|| {
-            "Whisper model not found. Download ggml-small.en.bin (see README.md) into models/whisper/."
-                .to_string()
-        })?;
         let ctx = whisper_rs::WhisperContext::new_with_params(
             model_path.to_str().ok_or("invalid whisper model path")?,
             whisper_rs::WhisperContextParameters::default(),
@@ -682,6 +658,7 @@ impl WhisperEngine {
     fn transcribe_chunk(
         &self,
         samples: &[f32],
+        language: Option<&'static str>,
     ) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
         if samples.is_empty() {
             return Ok(String::new());
@@ -689,7 +666,7 @@ impl WhisperEngine {
         let t0 = Instant::now();
         let mut params =
             whisper_rs::FullParams::new(whisper_rs::SamplingStrategy::Greedy { best_of: 1 });
-        params.set_language(Some("en"));
+        params.set_language(language);
         params.set_translate(false);
         params.set_no_context(true);
         params.set_print_special(false);
@@ -715,36 +692,47 @@ impl WhisperEngine {
     }
 }
 
-/// Transcribe a WAV file using the local IndicConformer ONNX model.
+/// Transcribe a WAV file using the engine and language from saved settings.
 /// The WAV is converted to 16 kHz mono before inference.
 /// Long audio is split at pauses into chunks of at most ~25 seconds.
 #[allow(dead_code)]
 pub fn transcribe_wav(wav_path: &Path) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
-    transcribe_wav_with_progress(wav_path, LanguageMode::Malayalam, &|_, _| {})
+    transcribe_wav_with_progress(wav_path, &AppSettings::default(), &|_, _| {})
 }
 
 /// Same as `transcribe_wav` but reports progress as (done_chunks, total_chunks).
 pub fn transcribe_wav_with_progress(
     wav_path: &Path,
-    mode: LanguageMode,
+    settings: &AppSettings,
     progress: &dyn Fn(usize, usize),
 ) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
+    let plan = transcription_plan(settings)
+        .map_err(|e| -> Box<dyn std::error::Error + Send + Sync> { e.into() })?;
     let t0 = Instant::now();
     let wav = read_wav_16k_mono(wav_path)?;
     let chunks = split_at_pauses(&wav, 25.0);
     let total = chunks.len();
-    eprintln!("Audio {:.1}s split into {} chunk(s) (mode={})", wav.len() as f64 / TARGET_SR as f64, total, mode.label());
+    eprintln!(
+        "Audio {:.1}s split into {} chunk(s) (model={}, language={})",
+        wav.len() as f64 / TARGET_SR as f64,
+        total,
+        settings.model.label(),
+        settings.language.label()
+    );
 
     let mut parts: Vec<String> = Vec::new();
     let mut overlapped: Vec<bool> = Vec::new();
 
-    match mode {
-        LanguageMode::English => {
-            let engine = whisper_engine()
+    match plan {
+        TranscriptionPlan::Whisper {
+            model_path,
+            language,
+        } => {
+            let engine = whisper_engine(&model_path)
                 .map_err(|e| -> Box<dyn std::error::Error + Send + Sync> { e.into() })?;
             for (i, chunk) in chunks.iter().enumerate() {
                 progress(i, total);
-                let text = engine.transcribe_chunk(&chunk.samples)?;
+                let text = engine.transcribe_chunk(&chunk.samples, language)?;
                 if !text.is_empty() {
                     overlapped.push(chunk.overlap_prev);
                     parts.push(text);
@@ -752,11 +740,12 @@ pub fn transcribe_wav_with_progress(
                 progress(i + 1, total);
             }
         }
-        LanguageMode::Malayalam | LanguageMode::MalayalamEnglish => {
-            let engine = engine().map_err(|e| -> Box<dyn std::error::Error + Send + Sync> { e.into() })?;
+        TranscriptionPlan::IndicConformer { model_path } => {
+            let engine = indic_engine(&model_path)
+                .map_err(|e| -> Box<dyn std::error::Error + Send + Sync> { e.into() })?;
             for (i, chunk) in chunks.iter().enumerate() {
                 progress(i, total);
-                let text = transcribe_samples(engine, &chunk.samples)?;
+                let text = transcribe_samples(&engine, &chunk.samples)?;
                 if !text.is_empty() {
                     overlapped.push(chunk.overlap_prev);
                     parts.push(text);

@@ -6,3 +6,6 @@ recordings/
 
 # Downloaded ASR models (large) - see README.md
 models/
+
+# Local app settings (microphone name, notes folder, chosen model/language)
+settings.txt
