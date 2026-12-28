@@ -585,7 +585,7 @@ impl SettingsScreen {
         self.settings = candidate;
         let mut message = format!("Class language: {}.", language.label());
         if previous_model != self.settings.model {
-            message.push_str(" Switched to Whisper small for this language.");
+            message.push_str(&format!(" Switched to {}.", self.settings.model.label()));
         }
         self.persist(message);
         cx.notify();
@@ -686,6 +686,10 @@ impl Render for SettingsScreen {
                         let active = self.settings.model == model && enabled;
                         let label = if enabled {
                             model.label().to_string()
+                        } else if model == SpeechModel::WhisperSmall
+                            && self.settings.language != transcribe::LanguageMode::English
+                        {
+                            format!("{} (English only)", model.label())
                         } else if model == SpeechModel::WhisperSmall {
                             format!("{} (no model file for {})", model.label(), self.settings.language.label())
                         } else {

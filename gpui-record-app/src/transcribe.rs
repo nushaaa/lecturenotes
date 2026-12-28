@@ -51,13 +51,9 @@ impl LanguageMode {
         self.label()
     }
 
-    /// Language code passed to Whisper (`None` = auto-detect for mixed classes).
+    /// Language code passed to Whisper (Whisper small is only used for English classes).
     pub fn whisper_language_code(self) -> Option<&'static str> {
-        match self {
-            LanguageMode::Malayalam => Some("ml"),
-            LanguageMode::MalayalamEnglish => None,
-            LanguageMode::English => Some("en"),
-        }
+        (self == LanguageMode::English).then_some("en")
     }
 }
 

@@ -14,7 +14,7 @@ pub enum SpeechModel {
     IndicConformerFp32,
     /// AI4Bharat IndicConformer ML (int8 ONNX via `ort`) — smaller, faster.
     IndicConformerInt8,
-    /// Whisper small (GGML via `whisper-rs`) — uses the chosen class language.
+    /// Whisper small (GGML via `whisper-rs`) — English classes only.
     WhisperSmall,
 }
 
@@ -53,13 +53,13 @@ impl SpeechModel {
         }
     }
 
-    /// IndicConformer is a Malayalam-only model; English classes need Whisper.
+    /// IndicConformer is Malayalam-only; Whisper small is English-only.
     pub fn supports(self, language: LanguageMode) -> bool {
         match self {
             SpeechModel::IndicConformerFp32 | SpeechModel::IndicConformerInt8 => {
                 language != LanguageMode::English
             }
-            SpeechModel::WhisperSmall => true,
+            SpeechModel::WhisperSmall => language == LanguageMode::English,
         }
     }
 }
@@ -148,10 +148,16 @@ impl AppSettings {
         )
     }
 
-    /// Keep model and language compatible (English requires Whisper).
+    /// Keep model and language compatible: English uses Whisper small, while
+    /// Malayalam and Malayalam + English always use IndicConformer.
     pub fn normalize(&mut self) {
         if !self.model.supports(self.language) {
-            self.model = SpeechModel::WhisperSmall;
+            self.model = match self.language {
+                LanguageMode::English => SpeechModel::WhisperSmall,
+                LanguageMode::Malayalam | LanguageMode::MalayalamEnglish => {
+                    SpeechModel::IndicConformerFp32
+                }
+            };
         }
         if self.notes_dir.as_os_str().is_empty() {
             self.notes_dir = PathBuf::from(DEFAULT_NOTES_DIR);
@@ -191,33 +197,11 @@ pub fn default_model_roots() -> Vec<PathBuf> {
     roots
 }
 
-/// Whether a Whisper model filename supports the given class language.
-/// English-only exports (`.en` in the filename, e.g. `ggml-small.en.bin`) only support
-/// English. Multilingual exports (e.g. `ggml-small.bin`) support all languages.
-pub fn whisper_file_supports_language(file_name: &str, language: LanguageMode) -> bool {
-    let lower = file_name.to_ascii_lowercase();
-    let english_only = lower.contains(".en.");
-    match language {
-        LanguageMode::English => true,
-        LanguageMode::Malayalam | LanguageMode::MalayalamEnglish => !english_only,
-    }
-}
-
-/// Find an installed Whisper model file that supports `language`.
-/// Never returns an English-only model file for Malayalam or mixed classes.
-pub fn find_whisper_model_for_language(
-    roots: &[PathBuf],
-    language: LanguageMode,
-) -> Option<PathBuf> {
-    let candidates: &[&str] = match language {
-        LanguageMode::English => &["ggml-small.en.bin", "ggml-small.bin"],
-        LanguageMode::Malayalam | LanguageMode::MalayalamEnglish => &["ggml-small.bin"],
-    };
+/// Find an installed Whisper small model file for English classes.
+pub fn find_whisper_model(roots: &[PathBuf]) -> Option<PathBuf> {
+    let candidates = ["ggml-small.en.bin", "ggml-small.bin"];
     let subdirs = ["models/whisper", "models", ""];
     for file in candidates {
-        if !whisper_file_supports_language(file, language) {
-            continue;
-        }
         for root in roots {
             for subdir in subdirs {
                 let candidate = root.join(subdir).join(file);
@@ -231,17 +215,23 @@ pub fn find_whisper_model_for_language(
 }
 
 /// Whether Whisper small can be selected for `language` given installed model files.
+/// Whisper small is English-only: Malayalam and Malayalam + English always use IndicConformer.
 pub fn whisper_selectable_for_language(language: LanguageMode) -> bool {
-    find_whisper_model_for_language(&default_model_roots(), language).is_some()
+    whisper_selectable_with_roots(&default_model_roots(), language)
+}
+
+/// Same as `whisper_selectable_for_language`, but searches only the given roots.
+pub fn whisper_selectable_with_roots(roots: &[PathBuf], language: LanguageMode) -> bool {
+    language == LanguageMode::English && find_whisper_model(roots).is_some()
 }
 
 /// Human-readable reason why Whisper small is unavailable for `language`.
 pub fn whisper_unavailable_message(language: LanguageMode) -> String {
     match language {
-        LanguageMode::Malayalam | LanguageMode::MalayalamEnglish => format!(
-            "Whisper small needs a multilingual model (`ggml-small.bin`) for {}. `ggml-small.en.bin` is English-only. Download `ggml-small.bin` into models/whisper/ to enable it.",
-            language.label()
-        ),
+        LanguageMode::Malayalam | LanguageMode::MalayalamEnglish => {
+            "Whisper small is English-only. Malayalam and Malayalam + English use IndicConformer."
+                .to_string()
+        }
         LanguageMode::English => {
             "Whisper model file (`ggml-small.en.bin` or `ggml-small.bin`) not found in models/whisper/. Download it first (see README.md)."
                 .to_string()
@@ -250,22 +240,25 @@ pub fn whisper_unavailable_message(language: LanguageMode) -> String {
 }
 
 /// Validate that `model` can be used for `language` given the model files on disk.
-/// Whisper small is only allowed when a model file supporting `language` is present.
+/// Whisper small is only allowed for English and only when a model file is present.
 pub fn validate_model_selection(
     roots: &[PathBuf],
     model: SpeechModel,
     language: LanguageMode,
 ) -> Result<(), String> {
     if !model.supports(language) {
-        return Err(format!(
-            "{} does not support {}. Choose Malayalam or Malayalam + English, or use Whisper small.",
-            model.label(),
-            language.label()
-        ));
+        return Err(match language {
+            LanguageMode::English => format!(
+                "{} does not support English. Use Whisper small.",
+                model.label()
+            ),
+            LanguageMode::Malayalam | LanguageMode::MalayalamEnglish => format!(
+                "Whisper small is English-only; {} uses IndicConformer.",
+                language.label()
+            ),
+        });
     }
-    if model == SpeechModel::WhisperSmall
-        && find_whisper_model_for_language(roots, language).is_none()
-    {
+    if model == SpeechModel::WhisperSmall && find_whisper_model(roots).is_none() {
         return Err(whisper_unavailable_message(language));
     }
     Ok(())
@@ -298,7 +291,7 @@ pub fn transcription_plan_with_roots(
             Ok(TranscriptionPlan::IndicConformer { model_path })
         }
         SpeechModel::WhisperSmall => {
-            let model_path = find_whisper_model_for_language(roots, settings.language)
+            let model_path = find_whisper_model(roots)
                 .ok_or_else(|| whisper_unavailable_message(settings.language))?;
             Ok(TranscriptionPlan::Whisper {
                 model_path,
@@ -377,7 +370,7 @@ mod tests {
     }
 
     #[test]
-    fn english_language_requires_whisper_model() {
+    fn model_is_locked_to_class_language() {
         let mut settings = AppSettings {
             model: SpeechModel::IndicConformerFp32,
             language: LanguageMode::English,
@@ -385,10 +378,26 @@ mod tests {
         };
         settings.normalize();
         assert_eq!(settings.model, SpeechModel::WhisperSmall);
+
+        // Whisper small is never allowed for Malayalam or Malayalam + English,
+        // even if a multilingual Whisper file is installed.
+        for language in [LanguageMode::Malayalam, LanguageMode::MalayalamEnglish] {
+            let mut settings = AppSettings {
+                model: SpeechModel::WhisperSmall,
+                language,
+                ..Default::default()
+            };
+            settings.normalize();
+            assert_eq!(settings.model, SpeechModel::IndicConformerFp32);
+        }
+
         assert!(SpeechModel::IndicConformerFp32.supports(LanguageMode::Malayalam));
         assert!(SpeechModel::IndicConformerFp32.supports(LanguageMode::MalayalamEnglish));
         assert!(!SpeechModel::IndicConformerFp32.supports(LanguageMode::English));
         assert!(!SpeechModel::IndicConformerInt8.supports(LanguageMode::English));
+        assert!(SpeechModel::WhisperSmall.supports(LanguageMode::English));
+        assert!(!SpeechModel::WhisperSmall.supports(LanguageMode::Malayalam));
+        assert!(!SpeechModel::WhisperSmall.supports(LanguageMode::MalayalamEnglish));
     }
 
     #[test]
@@ -435,28 +444,23 @@ mod tests {
             }
         );
 
-        // Changing only the model to Whisper switches engine and uses `ml`.
+        // Whisper small cannot be chosen for Malayalam or Malayalam + English;
+        // normalization puts those languages back on IndicConformer fp32.
         let mut whisper_ml = base.clone();
         whisper_ml.model = SpeechModel::WhisperSmall;
         assert_eq!(
             transcription_plan_with_roots(&whisper_ml, &roots).unwrap(),
-            TranscriptionPlan::Whisper {
-                model_path: whisper_dir.join("ggml-small.bin").canonicalize().unwrap(),
-                language: Some("ml"),
-            }
+            transcription_plan_with_roots(&base, &roots).unwrap()
         );
 
-        // Changing only the language changes the Whisper language code.
         let mut whisper_mixed = whisper_ml.clone();
         whisper_mixed.language = LanguageMode::MalayalamEnglish;
         assert_eq!(
             transcription_plan_with_roots(&whisper_mixed, &roots).unwrap(),
-            TranscriptionPlan::Whisper {
-                model_path: whisper_dir.join("ggml-small.bin").canonicalize().unwrap(),
-                language: None,
-            }
+            transcription_plan_with_roots(&base, &roots).unwrap()
         );
 
+        // Only English uses Whisper small, forced to `en`.
         let mut whisper_en = whisper_ml.clone();
         whisper_en.language = LanguageMode::English;
         assert_eq!(
@@ -479,34 +483,27 @@ mod tests {
     }
 
     #[test]
-    fn whisper_model_file_must_support_chosen_language() {
-        assert!(!whisper_file_supports_language("ggml-small.en.bin", LanguageMode::Malayalam));
-        assert!(!whisper_file_supports_language("ggml-small.en.bin", LanguageMode::MalayalamEnglish));
-        assert!(whisper_file_supports_language("ggml-small.en.bin", LanguageMode::English));
-        assert!(whisper_file_supports_language("ggml-small.bin", LanguageMode::English));
-        assert!(whisper_file_supports_language("ggml-small.bin", LanguageMode::Malayalam));
-        assert!(whisper_file_supports_language("ggml-small.bin", LanguageMode::MalayalamEnglish));
-
+    fn whisper_is_english_only_even_with_multilingual_model_file() {
         let dir = std::env::temp_dir().join("lecture-notes-whisper-language-test");
         let _ = fs::remove_dir_all(&dir);
         let whisper_dir = dir.join("models/whisper");
+        let indic_dir = dir.join("models/indicconformer-ml-onnx");
         fs::create_dir_all(&whisper_dir).unwrap();
+        fs::create_dir_all(&indic_dir).unwrap();
+        fs::write(indic_dir.join("model.onnx"), b"dummy").unwrap();
         let roots = [dir.clone()];
 
         // Case 1: only the English-only model is installed.
         fs::write(whisper_dir.join("ggml-small.en.bin"), b"dummy").unwrap();
         assert_eq!(
-            find_whisper_model_for_language(&roots, LanguageMode::English),
+            find_whisper_model(&roots),
             Some(whisper_dir.join("ggml-small.en.bin").canonicalize().unwrap())
         );
-        assert_eq!(find_whisper_model_for_language(&roots, LanguageMode::Malayalam), None);
-        assert_eq!(
-            find_whisper_model_for_language(&roots, LanguageMode::MalayalamEnglish),
-            None
-        );
-        // UI selection guard: Whisper small is only selectable for English here.
         assert!(validate_model_selection(&roots, SpeechModel::WhisperSmall, LanguageMode::English).is_ok());
-        assert!(validate_model_selection(&roots, SpeechModel::WhisperSmall, LanguageMode::Malayalam).is_err());
+        assert!(
+            validate_model_selection(&roots, SpeechModel::WhisperSmall, LanguageMode::Malayalam)
+                .is_err()
+        );
         assert!(
             validate_model_selection(
                 &roots,
@@ -520,43 +517,47 @@ mod tests {
                 .is_err()
         );
 
-        // Even a hand-edited settings.txt asking for Whisper + Malayalam must not use `.en.bin`.
-        let ml_whisper = AppSettings {
-            model: SpeechModel::WhisperSmall,
-            language: LanguageMode::Malayalam,
-            ..Default::default()
-        };
-        assert!(transcription_plan_with_roots(&ml_whisper, &roots).is_err());
-
-        // Case 2: multilingual model is installed; both are usable for their languages.
+        // Case 2: even with a multilingual Whisper file installed, Whisper small
+        // stays unavailable for Malayalam and Malayalam + English.
         fs::write(whisper_dir.join("ggml-small.bin"), b"dummy").unwrap();
-        let multi_path = whisper_dir.join("ggml-small.bin").canonicalize().unwrap();
+        for language in [LanguageMode::Malayalam, LanguageMode::MalayalamEnglish] {
+            assert!(validate_model_selection(&roots, SpeechModel::WhisperSmall, language).is_err());
+            assert!(!whisper_selectable_with_roots(&roots, language));
+            let hand_edited = AppSettings {
+                model: SpeechModel::WhisperSmall,
+                language,
+                ..Default::default()
+            };
+            assert_eq!(
+                transcription_plan_with_roots(&hand_edited, &roots).unwrap(),
+                TranscriptionPlan::IndicConformer {
+                    model_path: indic_dir.join("model.onnx").canonicalize().unwrap(),
+                }
+            );
+        }
+
+        // Case 3: English prefers `ggml-small.en.bin` and falls back to `ggml-small.bin`.
+        assert!(whisper_selectable_with_roots(&roots, LanguageMode::English));
         assert_eq!(
-            find_whisper_model_for_language(&roots, LanguageMode::Malayalam),
-            Some(multi_path.clone())
-        );
-        assert_eq!(
-            find_whisper_model_for_language(&roots, LanguageMode::MalayalamEnglish),
-            Some(multi_path.clone())
-        );
-        assert_eq!(
-            find_whisper_model_for_language(&roots, LanguageMode::English),
-            Some(whisper_dir.join("ggml-small.en.bin").canonicalize().unwrap())
-        );
-        assert_eq!(
-            transcription_plan_with_roots(&ml_whisper, &roots).unwrap(),
+            transcription_plan_with_roots(
+                &AppSettings {
+                    language: LanguageMode::English,
+                    ..Default::default()
+                },
+                &roots
+            )
+            .unwrap(),
             TranscriptionPlan::Whisper {
-                model_path: multi_path,
-                language: Some("ml"),
+                model_path: whisper_dir.join("ggml-small.en.bin").canonicalize().unwrap(),
+                language: Some("en"),
             }
         );
-
-        // Case 3: multilingual model alone also supports English (no .en fallback error).
         let _ = fs::remove_file(whisper_dir.join("ggml-small.en.bin"));
         assert_eq!(
-            find_whisper_model_for_language(&roots, LanguageMode::English),
+            find_whisper_model(&roots),
             Some(whisper_dir.join("ggml-small.bin").canonicalize().unwrap())
         );
+        assert!(whisper_selectable_with_roots(&roots, LanguageMode::English));
 
         let _ = fs::remove_dir_all(&dir);
     }
